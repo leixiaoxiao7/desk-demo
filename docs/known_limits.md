@@ -10,7 +10,7 @@
 ### Test Coverage
 - **Unit tests:** 674 tests passing (`pytest -q`)
 - **Mock evaluation:** 40/40 cases (100%) across all 13 categories
-- **Frontend build:** Clean production build (262ms)
+- **Frontend build:** Clean production build (249ms)
 
 ### Evaluation Categories (40/40)
 All categories pass in mock mode:
@@ -36,7 +36,7 @@ All categories pass in mock mode:
 - ✅ **Booking (booking):** Create appointments with time-slot validation, doctor assignment, family member proxy
 - ✅ **Slot Query (slots):** Available-slot searches by doctor/date/specialty
 - ✅ **Profile Management (profile):** Add/update/query family members and patient info
-- ✅ **Memory Layer (memory_qa):** Session-scoped soft memory with Mem0 integration
+- ✅ **Memory Layer (memory_qa):** Session-scoped soft memory with LocalMemoryAdapter (SQLite + embeddings)
 - ✅ **Manage Appointments (manage):** Cancel appointments, query existing bookings
 - ✅ **Safety (safety):** Medical abstention, PII guard, emergency escalation
 - ✅ **Clarification (clarify):** Ambiguity detection and user confirmation flows
@@ -47,10 +47,11 @@ All categories pass in mock mode:
 ### Infrastructure
 - ✅ LangGraph agent orchestration with router → skill → tool → response pipeline
 - ✅ Mock providers (`DemoMockLLM`, `DemoMockASR`, `DemoMockTTS`) for local testing
-- ✅ FastAPI HTTP server with `/invoke` and `/stream` endpoints
+- ✅ FastAPI HTTP server with WebSocket (`/ws`), health check (`/health`), trace API (`/api/traces`), eval endpoints (`/api/eval/results`, `/api/eval/latest`), staff overview (`/api/staff/overview`), and knowledge base info (`/api/kb`)
 - ✅ Vue 3 + TypeScript frontend with conversation UI and eval viewer
 - ✅ SQLite persistence for bookings, patients, family members
 - ✅ Evaluation framework with 4-layer attribution (category, expectation, observed, verdict)
+- ✅ Staff page with doctor/service display name resolution from `clinic.json` `name.{yue,zh,en}`
 
 ---
 
@@ -58,7 +59,7 @@ All categories pass in mock mode:
 
 ### T22: VAD and Auto-Interruption
 **Status:** Not implemented  
-**Flag:** `ENABLE_VAD=false` (default)  
+**Flag:** `ENABLE_BARGE_IN_VAD=false` (flag defined in TECH_PLAN §13.7, not yet implemented in config)  
 **Impact:** Users must press a button to start/stop speaking. No voice activity detection or barge-in support.  
 **Priority:** P1
 
@@ -81,11 +82,33 @@ All categories pass in mock mode:
 **Impact:** Users can only cancel and re-book; no direct "move my appointment to Thursday" flow.  
 **Priority:** P1
 
+### ENABLE_VOICE_CONFIRM
+**Status:** Flag exists in `config.py` but not implemented  
+**Flag:** `ENABLE_VOICE_CONFIRM=false` (default)  
+**Impact:** No call sites use this flag. Voice confirmation feature is not wired.  
+**Priority:** P1
+
 ### Real ASR/TTS Streaming
 **Status:** Mocked only  
 **Providers used:** `DemoMockASR`, `DemoMockTTS` return instant canned responses.  
 **Impact:** No real speech input/output. Frontend plays mock audio blobs. Real provider integration (Azure/Deepgram/ElevenLabs) exists in code but untested end-to-end.  
-**Note:** `app.eval.run --provider real` mode exists but was not exercised in this sweep.
+**Note:** `app.eval.run --provider real` mode exists but has only been exercised with synthetic audio cases.
+
+### Real-Provider Evaluation Results
+**Status:** Most recent real audio eval: 30/30 pass (100%)  
+**Audio set:** 30 synthetic wav files (`macos_say` TTS), not the 15 human recordings the plan requires  
+**Missing:** `labels.csv` and `tts_names.csv` do not exist  
+**Attribution breakdown (real audio eval):**
+- name: 9/9 (100%)
+- entity: 9/9 (100%)
+- doctor_branch: 6/6 (100%)
+- codeswitch: 6/6 (100%)
+
+### EvalView Calibration
+**Status:** Stub only  
+**File:** `backend/app/eval/calibrate.py` contains only `embedding_threshold_hint()` helper  
+**Impact:** Comparison view and threshold calibration features are not implemented. Only basic threshold hint is available.  
+**Priority:** P1
 
 ---
 
@@ -119,7 +142,7 @@ Minor observations:
 ### Privacy and Compliance
 - **Not GDPR/HIPAA compliant:** No encryption at rest, no audit logs, no consent tracking, no data retention policy.
 - **PII handling:** Safety guard detects credit cards/IDs in transcripts but does not redact logs or memory.
-- **Memory persistence:** Mem0 memory is session-scoped but stored in SQLite without expiration or anonymization.
+- **Memory persistence:** Local memory is session-scoped but stored in SQLite without expiration or anonymization.
 
 ### Production Readiness
 - ❌ Not deployed to any environment
@@ -141,7 +164,7 @@ This build is **feature-complete for P0 scope** and suitable for a **local contr
 
 It is **not suitable for production deployment** without:
 1. Real ASR/TTS provider integration and end-to-end testing
-2. P1 features (VAD, filler, reschedule)
+2. P1 features (VAD, filler, reschedule, voice confirmation)
 3. Authentication, authorization, and audit logging
 4. Encryption, data retention policies, and compliance validation
 5. Concurrency testing and rate limiting
@@ -154,5 +177,5 @@ It is **not suitable for production deployment** without:
 ```bash
 cd backend && pytest -q  # 674 passed
 cd backend && python -m app.eval.run --set text --provider mock  # 40/40
-cd frontend && npm run build  # ✓ built in 262ms
+cd frontend && npm run build  # ✓ built in 249ms
 ```
