@@ -1,0 +1,22 @@
+{
+  "type": "action_updated",
+  "id": "test-action-updated-001",
+  "ts": 1765000027000,
+  "turn_no": 1,
+  "payload": {
+    "action": {
+      "action_id": "act_booking_001",
+      "version": 2,
+      "kind": "book",
+      "status": "pending",
+      "payload_hash": "hash456def",
+      "expires_at": "2026-12-07T09:35:00+08:00",
+      "title": "預約確認",
+      "lines": [
+        {"label": "病人", "value": "雷瀟瀟"},
+        {"label": "醫生", "value": "曾家明醫生"},
+        {"label": "時間", "value": "12月9號 下晝三點"}
+      ]
+    }
+  }
+}

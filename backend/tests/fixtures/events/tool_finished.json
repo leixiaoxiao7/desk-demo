@@ -1,0 +1,13 @@
+{
+  "type": "tool_finished",
+  "id": "test-tool-finished-001",
+  "ts": 1765000026000,
+  "turn_no": 1,
+  "payload": {
+    "call_id": "call_abc123",
+    "name": "find_available_slots",
+    "ok": true,
+    "error_code": null,
+    "ms": 245
+  }
+}

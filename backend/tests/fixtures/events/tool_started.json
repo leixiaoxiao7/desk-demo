@@ -1,0 +1,10 @@
+{
+  "type": "tool_started",
+  "id": "test-tool-started-001",
+  "ts": 1765000025000,
+  "turn_no": 1,
+  "payload": {
+    "call_id": "call_abc123",
+    "name": "find_available_slots"
+  }
+}

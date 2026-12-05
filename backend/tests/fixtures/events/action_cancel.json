@@ -1,0 +1,9 @@
+{
+  "type": "action_cancel",
+  "id": "test-action-cancel-001",
+  "ts": 1765000013000,
+  "turn_no": null,
+  "payload": {
+    "action_id": "act_12345678"
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "type": "patient_identified",
+  "id": "test-patient-identified-001",
+  "ts": 1765000029000,
+  "turn_no": 1,
+  "payload": {
+    "profile": {
+      "preferred_call": "李太",
+      "name": "李美儀",
+      "name_en": "Lee Mei Yi",
+      "family": [
+        {
+          "relation": "son",
+          "name": "李子軒"
+        }
+      ],
+      "consent_memory": true,
+      "lang_pref": "yue"
+    }
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "type": "route_selected",
+  "id": "test-route-selected-001",
+  "ts": 1765000023000,
+  "turn_no": 1,
+  "payload": {
+    "skill": "booking",
+    "method": "rule",
+    "score": null
+  }
+}

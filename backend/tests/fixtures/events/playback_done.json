@@ -1,0 +1,11 @@
+{
+  "type": "playback_done",
+  "id": "test-playback-done-001",
+  "ts": 1765000015000,
+  "turn_no": null,
+  "payload": {
+    "turn_no": 1,
+    "first_audio_ms": 850,
+    "interrupted": false
+  }
+}

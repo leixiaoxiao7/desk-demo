@@ -1,0 +1,9 @@
+{
+  "type": "transcript_partial",
+  "id": "test-transcript-partial-001",
+  "ts": 1765000021000,
+  "turn_no": 1,
+  "payload": {
+    "text": "我想約"
+  }
+}

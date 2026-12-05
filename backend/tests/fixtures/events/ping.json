@@ -1,0 +1,7 @@
+{
+  "type": "ping",
+  "id": "test-ping-001",
+  "ts": 1765000016000,
+  "turn_no": null,
+  "payload": {}
+}

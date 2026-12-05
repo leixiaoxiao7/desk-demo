@@ -1,0 +1,30 @@
+{
+  "type": "memory_updated",
+  "id": "test-memory-updated-001",
+  "ts": 1765000030000,
+  "turn_no": 1,
+  "payload": {
+    "items": [
+      {
+        "item_id": "profile:name",
+        "kind": "profile",
+        "text": "李美儀 (木子李，美麗嘅美，儀容嘅儀)",
+        "created_at": "2026-11-20T10:00:00+08:00"
+      },
+      {
+        "item_id": "soft:mem_001",
+        "kind": "soft",
+        "text": "鍾意朝早嘅時段",
+        "created_at": "2026-12-01T14:30:00+08:00"
+      }
+    ],
+    "profile": {
+      "preferred_call": "李太",
+      "name": "李美儀",
+      "name_en": "Lee Mei Yi",
+      "family": [],
+      "consent_memory": true,
+      "lang_pref": "yue"
+    }
+  }
+}

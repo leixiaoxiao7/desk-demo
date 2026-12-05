@@ -1,0 +1,9 @@
+{
+  "type": "turn_cancelled",
+  "id": "test-turn-cancelled-001",
+  "ts": 1765000032000,
+  "turn_no": null,
+  "payload": {
+    "turn_no": 2
+  }
+}

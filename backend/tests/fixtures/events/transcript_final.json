@@ -1,0 +1,10 @@
+{
+  "type": "transcript_final",
+  "id": "test-transcript-final-001",
+  "ts": 1765000022000,
+  "turn_no": 1,
+  "payload": {
+    "text": "我想約陳大文醫生",
+    "lang": "yue"
+  }
+}

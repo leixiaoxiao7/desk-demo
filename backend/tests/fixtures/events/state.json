@@ -1,0 +1,20 @@
+{
+  "type": "state",
+  "id": "test-state-001",
+  "ts": 1765000020000,
+  "turn_no": null,
+  "payload": {
+    "phase": "ready",
+    "lang_mode": "auto",
+    "reply_lang": "yue",
+    "patient": {
+      "preferred_call": "陳先生",
+      "name": "陳小明",
+      "name_en": "Chan Siu Ming",
+      "family": [],
+      "consent_memory": true,
+      "lang_pref": "yue"
+    },
+    "pending": null
+  }
+}

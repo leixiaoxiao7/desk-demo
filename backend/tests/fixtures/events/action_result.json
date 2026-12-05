@@ -1,0 +1,25 @@
+{
+  "type": "action_result",
+  "id": "test-action-result-001",
+  "ts": 1765000028000,
+  "turn_no": 1,
+  "payload": {
+    "action_id": "act_booking_001",
+    "version": 1,
+    "kind": "book",
+    "ok": true,
+    "view": {
+      "action_id": "act_booking_001",
+      "version": 1,
+      "kind": "book",
+      "status": "executed",
+      "payload_hash": "hash123abc",
+      "expires_at": "2026-12-07T09:35:00+08:00",
+      "title": "預約成功",
+      "lines": [
+        {"label": "預約編號", "value": "246810"}
+      ]
+    },
+    "error_code": null
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "type": "audio_cancel",
+  "id": "test-audio-cancel-001",
+  "ts": 1765000011000,
+  "turn_no": null,
+  "payload": {}
+}

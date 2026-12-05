@@ -1,0 +1,9 @@
+{
+  "type": "set_lang_mode",
+  "id": "test-set-lang-001",
+  "ts": 1765000010000,
+  "turn_no": null,
+  "payload": {
+    "lang_mode": "yue"
+  }
+}

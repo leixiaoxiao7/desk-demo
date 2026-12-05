@@ -152,20 +152,12 @@ def test_payload_models_registry():
         assert event in PAYLOAD_MODELS, f"Missing payload model for {event}"
 
 
-@pytest.mark.parametrize(
-    "fixture_file",
-    [
-        "hello.json",
-        "text_input.json",
-        "audio_start.json",
-        "audio_end.json",
-        "action_confirm.json",
-        "hello_ack.json",
-        "assistant_sentence.json",
-        "action_proposed.json",
-        "error.json",
-    ],
-)
+def _get_all_fixture_files():
+    """Auto-discover all JSON fixture files."""
+    return sorted([f.name for f in FIXTURES_DIR.glob("*.json")])
+
+
+@pytest.mark.parametrize("fixture_file", _get_all_fixture_files())
 def test_fixture_can_be_parsed(fixture_file):
     """Test that each fixture file can be parsed as Envelope and payload."""
     fixture_path = FIXTURES_DIR / fixture_file
@@ -217,3 +209,50 @@ def test_fixture_action_proposed():
     assert len(payload.action.lines) > 0
     assert payload.action.lines[0].label
     assert payload.action.lines[0].value
+
+
+def test_fixture_hello_ack_restored():
+    """Test hello_ack fixture has restored field (§12.2 requirement)."""
+    with open(FIXTURES_DIR / "hello_ack.json") as f:
+        data = json.load(f)
+
+    env = Envelope(**data)
+    payload = HelloAckPayload(**env.payload)
+
+    # Must have restored field
+    assert hasattr(payload, "restored")
+    assert isinstance(payload.restored, bool)
+
+
+def test_fixture_handoff_created():
+    """Test handoff_created fixture exists (§13.3 requirement)."""
+    fixture_path = FIXTURES_DIR / "handoff_created.json"
+    assert fixture_path.exists(), "handoff_created.json fixture must exist"
+
+    with open(fixture_path) as f:
+        data = json.load(f)
+
+    env = Envelope(**data)
+    assert env.type == "handoff_created"
+
+    from app.protocol.events import HandoffCreatedPayload
+
+    payload = HandoffCreatedPayload(**env.payload)
+    assert payload.handoff_id
+    assert payload.reason
+
+
+def test_slot_not_offered_error_code():
+    """Test SLOT_NOT_OFFERED error code exists (§7.7 requirement)."""
+    from app.protocol.errors import ErrorCode
+
+    assert hasattr(ErrorCode, "SLOT_NOT_OFFERED")
+    assert ErrorCode.SLOT_NOT_OFFERED == "SLOT_NOT_OFFERED"
+
+    # Also verify it appears in error fixture
+    with open(FIXTURES_DIR / "error.json") as f:
+        data = json.load(f)
+
+    env = Envelope(**data)
+    payload = ErrorPayload(**env.payload)
+    assert payload.code == "SLOT_NOT_OFFERED"

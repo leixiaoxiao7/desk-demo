@@ -1,0 +1,28 @@
+{
+  "type": "turn_summary",
+  "id": "test-turn-summary-001",
+  "ts": 1765000033000,
+  "turn_no": 1,
+  "payload": {
+    "summary": {
+      "turn_no": 1,
+      "turn_id": "turn_abc123",
+      "skill": "booking",
+      "route_method": "rule",
+      "metrics": {
+        "asr_ms": 320,
+        "llm_ttft_ms": 580,
+        "tts_first_ms": 210,
+        "e2e_first_audio_ms": 1150,
+        "total_ms": 2800
+      },
+      "tokens": {
+        "prompt": 450,
+        "completion": 85
+      },
+      "cost_usd_est": 0.0023,
+      "flags": ["citation_invalid"],
+      "error_code": null
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "type": "sources",
+  "id": "test-sources-001",
+  "ts": 1765000024000,
+  "turn_no": 1,
+  "payload": {
+    "items": [
+      {
+        "label": "S1",
+        "doc_id": "hours",
+        "title": "營業時間",
+        "snippet": "星期一至五：上午9點至下午6點；星期六：上午9點至下午1點",
+        "score": 0.89
+      }
+    ]
+  }
+}

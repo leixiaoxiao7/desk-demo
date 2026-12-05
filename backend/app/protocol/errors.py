@@ -1,4 +1,6 @@
 """Error codes and domain errors."""
+from __future__ import annotations
+
 from typing import Any
 
 

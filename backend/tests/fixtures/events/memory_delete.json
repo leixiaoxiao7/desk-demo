@@ -1,0 +1,9 @@
+{
+  "type": "memory_delete",
+  "id": "test-memory-delete-001",
+  "ts": 1765000014000,
+  "turn_no": null,
+  "payload": {
+    "item_id": "soft:mem_abc123"
+  }
+}

@@ -1,0 +1,9 @@
+{
+  "type": "barge_in",
+  "id": "test-barge-in-001",
+  "ts": 1765000012000,
+  "turn_no": null,
+  "payload": {
+    "turn_no": 2
+  }
+}

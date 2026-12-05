@@ -1,0 +1,10 @@
+{
+  "type": "handoff_created",
+  "id": "test-handoff-created-001",
+  "ts": 1765000031000,
+  "turn_no": 1,
+  "payload": {
+    "handoff_id": "handoff_xyz789",
+    "reason": "user_request"
+  }
+}
