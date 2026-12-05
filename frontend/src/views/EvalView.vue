@@ -10,7 +10,7 @@
 
     <div class="content">
       <!-- Results List -->
-      <div v-if="!selectedResult" class="results-list">
+      <div v-if="!selectedResult && !comparisonMode" class="results-list">
         <div v-if="loading" class="loading">Loading results...</div>
 
         <div v-else-if="error" class="error">
@@ -21,35 +21,164 @@
           No evaluation results found. Run <code>python -m app.eval.run</code> first.
         </div>
 
-        <div v-else class="result-cards">
-          <div
-            v-for="result in results"
-            :key="result.filename"
-            class="result-card"
-            @click="loadResult(result.filename)"
-          >
-            <div class="result-header">
-              <span class="provider-badge" :class="result.provider">{{ result.provider }}</span>
-              <span class="timestamp">{{ formatTimestamp(result.timestamp) }}</span>
-            </div>
-            <div class="result-stats">
-              <div class="stat">
-                <span class="label">Pass Rate:</span>
-                <span class="value" :class="getPassClass(result.pass_rate)">
-                  {{ (result.pass_rate * 100).toFixed(1) }}%
-                </span>
+        <div v-else>
+          <div v-if="selectedForComparison.length > 0" class="comparison-toolbar">
+            <span class="compare-count">{{ selectedForComparison.length }} selected</span>
+            <button
+              v-if="selectedForComparison.length === 2"
+              @click="startComparison"
+              class="compare-btn"
+            >
+              Compare
+            </button>
+            <button @click="clearSelection" class="cancel-btn">Clear</button>
+          </div>
+
+          <div class="result-cards">
+            <div
+              v-for="result in results"
+              :key="result.filename"
+              class="result-card"
+              :class="{ selected: isSelected(result.filename) }"
+            >
+              <div class="card-select">
+                <input
+                  type="checkbox"
+                  :checked="isSelected(result.filename)"
+                  @click.stop="toggleSelection(result.filename)"
+                />
               </div>
-              <div class="stat">
-                <span class="label">Cases:</span>
-                <span class="value">{{ result.passed }} / {{ result.total }}</span>
+              <div class="card-content" @click="loadResult(result.filename)">
+                <div class="result-header">
+                  <span class="provider-badge" :class="result.provider">{{ result.provider }}</span>
+                  <span class="timestamp">{{ formatTimestamp(result.timestamp) }}</span>
+                </div>
+                <div class="result-stats">
+                  <div class="stat">
+                    <span class="label">Pass Rate:</span>
+                    <span class="value" :class="getPassClass(result.pass_rate)">
+                      {{ (result.pass_rate * 100).toFixed(1) }}%
+                    </span>
+                  </div>
+                  <div class="stat">
+                    <span class="label">Cases:</span>
+                    <span class="value">{{ result.passed }} / {{ result.total }}</span>
+                  </div>
+                </div>
               </div>
             </div>
           </div>
         </div>
       </div>
 
+      <!-- Comparison View -->
+      <div v-else-if="comparisonMode" class="comparison-view">
+        <div class="detail-header">
+          <button @click="exitComparison" class="back-btn">&larr; Back to list</button>
+          <h2>Compare Results</h2>
+        </div>
+
+        <div class="comparison-header">
+          <div class="compare-result-info">
+            <h3>Result A</h3>
+            <div class="result-meta">
+              <span class="provider-badge" :class="comparedResults[0].provider">
+                {{ comparedResults[0].provider }}
+              </span>
+              <span class="meta-text">{{ comparedResults[0].llm_model }}</span>
+              <span class="meta-text">{{ formatTimestamp(comparedResults[0].timestamp) }}</span>
+            </div>
+            <div class="compare-stat">
+              <span class="stat-value" :class="getPassClass(comparedResults[0].passed / comparedResults[0].total)">
+                {{ (comparedResults[0].passed / comparedResults[0].total * 100).toFixed(1) }}%
+              </span>
+              <span class="stat-label">{{ comparedResults[0].passed }} / {{ comparedResults[0].total }}</span>
+            </div>
+          </div>
+
+          <div class="compare-result-info">
+            <h3>Result B</h3>
+            <div class="result-meta">
+              <span class="provider-badge" :class="comparedResults[1].provider">
+                {{ comparedResults[1].provider }}
+              </span>
+              <span class="meta-text">{{ comparedResults[1].llm_model }}</span>
+              <span class="meta-text">{{ formatTimestamp(comparedResults[1].timestamp) }}</span>
+            </div>
+            <div class="compare-stat">
+              <span class="stat-value" :class="getPassClass(comparedResults[1].passed / comparedResults[1].total)">
+                {{ (comparedResults[1].passed / comparedResults[1].total * 100).toFixed(1) }}%
+              </span>
+              <span class="stat-label">{{ comparedResults[1].passed }} / {{ comparedResults[1].total }}</span>
+            </div>
+          </div>
+
+          <div class="compare-delta">
+            <div class="delta-label">Δ Pass Rate</div>
+            <div class="delta-value" :class="getDeltaClass(comparisonDelta)">
+              {{ comparisonDelta > 0 ? '+' : '' }}{{ (comparisonDelta * 100).toFixed(1) }}%
+            </div>
+          </div>
+        </div>
+
+        <!-- Category Comparison -->
+        <div class="comparison-section">
+          <h3>By Category</h3>
+          <table class="comparison-table">
+            <thead>
+              <tr>
+                <th>Category</th>
+                <th>A Passed/Total</th>
+                <th>B Passed/Total</th>
+                <th>Δ</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="cat in categoryComparison" :key="cat.category">
+                <td class="cat-name">{{ cat.category }}</td>
+                <td class="cat-stats">{{ cat.a_passed }}/{{ cat.a_total }}</td>
+                <td class="cat-stats">{{ cat.b_passed }}/{{ cat.b_total }}</td>
+                <td class="cat-delta" :class="getDeltaClass(cat.delta)">
+                  {{ cat.delta > 0 ? '+' : '' }}{{ (cat.delta * 100).toFixed(0) }}%
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <!-- Differing Cases -->
+        <div class="comparison-section">
+          <h3>Cases with Different Verdicts ({{ differingCases.length }})</h3>
+          <div v-if="differingCases.length === 0" class="empty-diff">
+            All cases have the same verdict in both results.
+          </div>
+          <table v-else class="comparison-table">
+            <thead>
+              <tr>
+                <th>Case ID</th>
+                <th>Category</th>
+                <th>A</th>
+                <th>B</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr v-for="diff in differingCases" :key="diff.case_id">
+                <td class="case-id-cell">{{ diff.case_id }}</td>
+                <td>{{ diff.category }}</td>
+                <td class="verdict-cell" :class="diff.a_passed ? 'pass' : 'fail'">
+                  {{ diff.a_passed ? '✓' : '✗' }}
+                </td>
+                <td class="verdict-cell" :class="diff.b_passed ? 'pass' : 'fail'">
+                  {{ diff.b_passed ? '✓' : '✗' }}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+
       <!-- Result Details -->
-      <div v-else class="result-detail">
+      <div v-else-if="selectedResult" class="result-detail">
         <div class="detail-header">
           <button @click="selectedResult = null" class="back-btn">&larr; Back to list</button>
           <h2>
@@ -162,6 +291,7 @@ interface DetailedResult {
   passed: number;
   results: Array<{
     case_id: string;
+    category?: string;
     passed: boolean;
     failures: string[];
     attribution?: {
@@ -182,6 +312,11 @@ const selectedResult = ref<DetailedResult | null>(null);
 const loading = ref(false);
 const error = ref("");
 const filter = ref<"all" | "failed" | "passed">("all");
+
+// Comparison mode
+const selectedForComparison = ref<string[]>([]);
+const comparisonMode = ref(false);
+const comparedResults = ref<DetailedResult[]>([]);
 
 const attributionData = computed(() => {
   if (!selectedResult.value) return [];
@@ -226,6 +361,66 @@ const filteredCases = computed(() => {
   return cases;
 });
 
+const comparisonDelta = computed(() => {
+  if (comparedResults.value.length !== 2) return 0;
+  const rateA = comparedResults.value[0].passed / comparedResults.value[0].total;
+  const rateB = comparedResults.value[1].passed / comparedResults.value[1].total;
+  return rateB - rateA;
+});
+
+const categoryComparison = computed(() => {
+  if (comparedResults.value.length !== 2) return [];
+
+  const catA = comparedResults.value[0].summary.by_category;
+  const catB = comparedResults.value[1].summary.by_category;
+
+  const allCategories = new Set([...Object.keys(catA), ...Object.keys(catB)]);
+
+  return Array.from(allCategories).map((cat) => {
+    const a = catA[cat] || { passed: 0, total: 0 };
+    const b = catB[cat] || { passed: 0, total: 0 };
+    const rateA = a.total > 0 ? a.passed / a.total : 0;
+    const rateB = b.total > 0 ? b.passed / b.total : 0;
+
+    return {
+      category: cat,
+      a_passed: a.passed,
+      a_total: a.total,
+      b_passed: b.passed,
+      b_total: b.total,
+      delta: rateB - rateA,
+    };
+  }).sort((x, y) => x.category.localeCompare(y.category));
+});
+
+const differingCases = computed(() => {
+  if (comparedResults.value.length !== 2) return [];
+
+  const resultsA = comparedResults.value[0].results;
+  const resultsB = comparedResults.value[1].results;
+
+  // Build map of case_id to result for B
+  const mapB = new Map();
+  for (const r of resultsB) {
+    mapB.set(r.case_id, r);
+  }
+
+  const diffs = [];
+  for (const rA of resultsA) {
+    const rB = mapB.get(rA.case_id);
+    if (rB && rA.passed !== rB.passed) {
+      diffs.push({
+        case_id: rA.case_id,
+        category: rA.category || rA.case_id.split("-")[0],
+        a_passed: rA.passed,
+        b_passed: rB.passed,
+      });
+    }
+  }
+
+  return diffs;
+});
+
 function formatTimestamp(ts: number): string {
   return new Date(ts).toLocaleString();
 }
@@ -234,6 +429,62 @@ function getPassClass(rate: number): string {
   if (rate >= 0.9) return "good";
   if (rate >= 0.7) return "ok";
   return "poor";
+}
+
+function getDeltaClass(delta: number): string {
+  if (delta > 0.05) return "positive";
+  if (delta < -0.05) return "negative";
+  return "neutral";
+}
+
+function isSelected(filename: string): boolean {
+  return selectedForComparison.value.includes(filename);
+}
+
+function toggleSelection(filename: string) {
+  const idx = selectedForComparison.value.indexOf(filename);
+  if (idx >= 0) {
+    selectedForComparison.value.splice(idx, 1);
+  } else {
+    if (selectedForComparison.value.length < 2) {
+      selectedForComparison.value.push(filename);
+    }
+  }
+}
+
+function clearSelection() {
+  selectedForComparison.value = [];
+}
+
+async function startComparison() {
+  if (selectedForComparison.value.length !== 2) return;
+
+  loading.value = true;
+  error.value = "";
+
+  try {
+    const [resA, resB] = await Promise.all([
+      fetch(`/api/eval/results/${selectedForComparison.value[0]}`),
+      fetch(`/api/eval/results/${selectedForComparison.value[1]}`),
+    ]);
+
+    if (!resA.ok || !resB.ok) throw new Error("Failed to load results");
+
+    const [dataA, dataB] = await Promise.all([resA.json(), resB.json()]);
+
+    comparedResults.value = [dataA, dataB];
+    comparisonMode.value = true;
+  } catch (e: any) {
+    error.value = e.message;
+  } finally {
+    loading.value = false;
+  }
+}
+
+function exitComparison() {
+  comparisonMode.value = false;
+  comparedResults.value = [];
+  clearSelection();
 }
 
 async function refresh() {
@@ -636,4 +887,225 @@ button:disabled {
   color: #666;
   display: inline-block;
 }
+
+/* Comparison mode styles */
+.comparison-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 1rem;
+  margin-bottom: 1rem;
+  background: #e3f2fd;
+  border-radius: 8px;
+}
+
+.compare-count {
+  font-weight: 600;
+  color: #1976d2;
+}
+
+.compare-btn {
+  background: #1976d2;
+}
+
+.compare-btn:hover {
+  background: #1565c0;
+}
+
+.cancel-btn {
+  background: #666;
+}
+
+.cancel-btn:hover {
+  background: #444;
+}
+
+.result-card {
+  position: relative;
+}
+
+.result-card.selected {
+  outline: 3px solid #1976d2;
+  outline-offset: -3px;
+}
+
+.card-select {
+  position: absolute;
+  top: 0.5rem;
+  left: 0.5rem;
+  z-index: 1;
+}
+
+.card-select input[type="checkbox"] {
+  width: 1.25rem;
+  height: 1.25rem;
+  cursor: pointer;
+}
+
+.card-content {
+  cursor: pointer;
+}
+
+.comparison-view {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+
+.comparison-header {
+  display: grid;
+  grid-template-columns: 1fr 1fr auto;
+  gap: 1.5rem;
+  background: white;
+  border-radius: 8px;
+  padding: 1.5rem;
+}
+
+.compare-result-info h3 {
+  margin: 0 0 0.75rem 0;
+  font-size: 1rem;
+  color: #666;
+}
+
+.result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-bottom: 1rem;
+}
+
+.meta-text {
+  font-size: 0.75rem;
+  color: #666;
+  padding: 0.25rem 0.5rem;
+  background: #f5f5f5;
+  border-radius: 4px;
+}
+
+.compare-stat {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.stat-value {
+  font-size: 2rem;
+  font-weight: 700;
+}
+
+.compare-delta {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+  border-left: 2px solid #e0e0e0;
+}
+
+.delta-label {
+  font-size: 0.75rem;
+  color: #666;
+  margin-bottom: 0.5rem;
+  text-transform: uppercase;
+}
+
+.delta-value {
+  font-size: 2rem;
+  font-weight: 700;
+}
+
+.delta-value.positive {
+  color: #2e7d32;
+}
+
+.delta-value.negative {
+  color: #c62828;
+}
+
+.delta-value.neutral {
+  color: #666;
+}
+
+.comparison-section {
+  background: white;
+  border-radius: 8px;
+  padding: 1.5rem;
+}
+
+.comparison-section h3 {
+  margin-top: 0;
+  margin-bottom: 1rem;
+}
+
+.comparison-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.comparison-table thead {
+  background: #f5f5f5;
+}
+
+.comparison-table th,
+.comparison-table td {
+  padding: 0.75rem;
+  text-align: left;
+  border-bottom: 1px solid #e0e0e0;
+}
+
+.comparison-table th {
+  font-weight: 600;
+  font-size: 0.875rem;
+  text-transform: uppercase;
+  color: #666;
+}
+
+.comparison-table tbody tr:hover {
+  background: #f9f9f9;
+}
+
+.cat-delta {
+  font-weight: 600;
+  text-align: right;
+}
+
+.cat-delta.positive {
+  color: #2e7d32;
+}
+
+.cat-delta.negative {
+  color: #c62828;
+}
+
+.cat-delta.neutral {
+  color: #666;
+}
+
+.case-id-cell {
+  font-family: monospace;
+  font-size: 0.875rem;
+}
+
+.verdict-cell {
+  text-align: center;
+  font-size: 1.25rem;
+  font-weight: bold;
+}
+
+.verdict-cell.pass {
+  color: #4caf50;
+}
+
+.verdict-cell.fail {
+  color: #f44336;
+}
+
+.empty-diff {
+  text-align: center;
+  padding: 2rem;
+  color: #666;
+  font-style: italic;
+}
+
 </style>
