@@ -20,12 +20,31 @@ class AudioPlayer {
   private playbackStartTime: number | null = null;
   private isPlaying = false;
   private interrupted = false;
+  private resumeHandler: (() => void) | null = null;
 
   async initialize(): Promise<void> {
     if (this.audioContext) return;
 
     this.audioContext = new AudioContext();
-    console.log("[Player] Initialized");
+    console.log("[Player] Initialized, state:", this.audioContext.state);
+
+    // Autoplay policy: an AudioContext created without a user gesture
+    // starts suspended and plays silence. initialize() runs on mount
+    // (no gesture), so resume on the first interaction.
+    this.resumeHandler = () => {
+      if (!this.audioContext || this.audioContext.state === "running") {
+        this.removeResumeListener();
+        return;
+      }
+      this.audioContext.resume().then(() => {
+        console.log("[Player] AudioContext resumed, state:", this.audioContext?.state);
+        if (this.audioContext?.state === "running") {
+          this.removeResumeListener();
+        }
+      });
+    };
+    document.addEventListener("pointerdown", this.resumeHandler);
+    document.addEventListener("keydown", this.resumeHandler);
 
     // Subscribe to binary frames from server
     getWSClient().onBinary((header, payload) => {
@@ -33,6 +52,14 @@ class AudioPlayer {
         this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
       }
     });
+  }
+
+  private removeResumeListener(): void {
+    if (this.resumeHandler) {
+      document.removeEventListener("pointerdown", this.resumeHandler);
+      document.removeEventListener("keydown", this.resumeHandler);
+      this.resumeHandler = null;
+    }
   }
 
   private handleServerAudio(
@@ -122,6 +149,13 @@ class AudioPlayer {
       this.interrupted = false;
     }
 
+    // Belt and braces: if the context is still suspended (no gesture
+    // yet), nudge it — playback stays silent until running.
+    if (this.audioContext.state !== "running") {
+      console.warn("[Player] AudioContext not running:", this.audioContext.state);
+      this.audioContext.resume();
+    }
+
     // Create and play audio source
     const source = this.audioContext.createBufferSource();
     source.buffer = audio.buffer;
@@ -162,6 +196,7 @@ class AudioPlayer {
 
   release(): void {
     this.stop();
+    this.removeResumeListener();
 
     if (this.audioContext) {
       this.audioContext.close();

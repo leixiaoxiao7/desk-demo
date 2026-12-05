@@ -1,5 +1,5 @@
 <template>
-  <div class="conversation-panel">
+  <div ref="panelEl" class="conversation-panel">
     <div v-if="state.conversation.length === 0" class="empty-state">
       Start a conversation...
     </div>
@@ -11,7 +11,7 @@
         </div>
       </div>
     </div>
-    <div v-if="state.currentTurn.transcriptPartial" class="message assistant">
+    <div v-if="state.currentTurn.transcriptPartial" class="message user">
       <div class="message-bubble partial">
         <div class="message-text">{{ state.currentTurn.transcriptPartial }}</div>
       </div>
@@ -20,7 +20,20 @@
 </template>
 
 <script setup lang="ts">
+import { nextTick, ref, watch } from "vue";
 import { state } from "../state/session";
+
+const panelEl = ref<HTMLElement | null>(null);
+
+// Keep the latest bubbles in view as messages stream in.
+watch(
+  () => [state.conversation.length, state.currentTurn.transcriptPartial],
+  async () => {
+    await nextTick();
+    const el = panelEl.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  }
+);
 </script>
 
 <style scoped>

@@ -24,6 +24,9 @@ export interface Message {
   lang?: Lang;
   sourceLabels?: string[];
   index?: number;
+  /** Turn number from the envelope; sentence index restarts at 0 each turn,
+   * so identity must be (turnNo, index), not index alone. */
+  turnNo?: number | null;
 }
 
 // Session state
@@ -160,9 +163,14 @@ function dispatchServerEvent(envelope: Envelope): void {
       break;
 
     case "assistant_sentence":
-      // Add or update assistant message
+      // Add or update assistant message. Sentence index restarts at 0
+      // every turn, so match on (turn_no, index) — matching index alone
+      // overwrote the previous turn's bubble instead of appending.
       const existingMsg = state.conversation.find(
-        (m) => m.role === "assistant" && m.index === payload.index
+        (m) =>
+          m.role === "assistant" &&
+          m.index === payload.index &&
+          m.turnNo === (turn_no ?? null)
       );
       if (existingMsg) {
         existingMsg.text = payload.display_text;
@@ -174,6 +182,7 @@ function dispatchServerEvent(envelope: Envelope): void {
           lang: payload.lang,
           sourceLabels: payload.source_labels,
           index: payload.index,
+          turnNo: turn_no ?? null,
         });
       }
       break;
