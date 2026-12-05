@@ -114,10 +114,17 @@ class AsrLangSpec:
     """Language specification for ASR.
 
     Fields defined in TECH_PLAN §6.3.
+
+    mode: "fixed" uses a single language; "auto" lets ASR detect from candidates.
+    lang: Language code when mode="fixed" (None for auto mode).
+    candidates: Tuple of languages when mode="auto" (empty for fixed mode).
+    prior: Prior language hint (for trace/debugging only).
     """
 
-    mode: Literal["auto", "yue", "en", "zh"]
-    # Additional fields will be populated by voice/asr_lang.py as needed
+    mode: Literal["fixed", "auto"]
+    lang: Lang | None = None  # Used when mode="fixed"
+    candidates: tuple[Lang, ...] = ()  # Used when mode="auto"
+    prior: Lang | None = None  # For trace only
 
 
 class AsrResult(BaseModel):

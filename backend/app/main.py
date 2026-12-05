@@ -13,7 +13,10 @@ async def health():
     return {"status": "ok"}
 
 
-# Mount frontend static files if enabled
+# TODO: Mount /ws and /api routers here (T05+)
+
+# Mount frontend static files LAST (catches all remaining routes)
+# IMPORTANT: This must come after all API routes to avoid blocking them
 if settings.serve_frontend:
     frontend_dist = Path(__file__).parent.parent.parent / "frontend" / "dist"
     if frontend_dist.exists():

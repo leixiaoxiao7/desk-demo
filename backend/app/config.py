@@ -42,12 +42,24 @@ class Settings(BaseSettings):
     asr_api_key: str = Field(default="", alias="ASR_API_KEY")
     tts_provider: str = Field(default="", alias="TTS_PROVIDER")
     tts_api_key: str = Field(default="", alias="TTS_API_KEY")
-    llm_provider: str = Field(default="", alias="LLM_PROVIDER")
+    azure_speech_key: str = Field(default="", alias="AZURE_SPEECH_KEY")
+    azure_speech_region: str = Field(default="", alias="AZURE_SPEECH_REGION")
+    azure_speech_endpoint: str = Field(default="", alias="AZURE_SPEECH_ENDPOINT")
+    tts_voice_yue: str = Field(default="zh-HK-HiuMaanNeural", alias="TTS_VOICE_YUE")
+    tts_voice_en: str = Field(default="en-HK-YanNeural", alias="TTS_VOICE_EN")
+    tts_voice_zh: str = Field(default="zh-CN-XiaoxiaoNeural", alias="TTS_VOICE_ZH")
+    llm_provider: str = Field(default="deepseek", alias="LLM_PROVIDER")
     llm_api_key: str = Field(default="", alias="LLM_API_KEY")
     llm_model: str = Field(default="", alias="LLM_MODEL")
-    embed_provider: str = Field(default="", alias="EMBED_PROVIDER")
+    deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
+    deepseek_base_url: str = Field(
+        default="https://api.deepseek.com", alias="DEEPSEEK_BASE_URL"
+    )
+    deepseek_model: str = Field(default="deepseek-flash", alias="DEEPSEEK_MODEL")
+    embed_provider: str = Field(default="ollama", alias="EMBED_PROVIDER")
     embed_api_key: str = Field(default="", alias="EMBED_API_KEY")
-    embed_model: str = Field(default="", alias="EMBED_MODEL")
+    embed_model: str = Field(default="bge-m3", alias="EMBED_MODEL")
+    ollama_host: str = Field(default="http://localhost:11434", alias="OLLAMA_HOST")
 
     # Static files
     serve_frontend: bool = Field(default=True, alias="SERVE_FRONTEND")

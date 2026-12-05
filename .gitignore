@@ -22,3 +22,6 @@ frontend/dist/
 
 # Eval results
 backend/evalset/results/
+
+# Spike audio (personal recordings)
+backend/scripts/spike_audio/

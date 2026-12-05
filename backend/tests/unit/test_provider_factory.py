@@ -2,9 +2,11 @@
 import pytest
 
 from app.config import Settings
+from app.providers.embed_ollama import OllamaEmbedder
 from app.providers.factory import ProviderFactory
+from app.providers.llm_deepseek import DeepSeekLLM
 from app.providers.mock import MockASR, MockTTS, ScriptedLLM, DemoMockLLM, HashEmbedder
-from app.protocol.errors import ProviderError
+from app.protocol.errors import ErrorCode, ProviderError
 
 
 class TestProviderFactory:
@@ -71,29 +73,39 @@ class TestProviderFactory:
         assert embedder.name == "hash_embedder"
         assert embedder.dim == 256
 
-    def test_create_asr_real_raises(self):
-        """Should raise ProviderError for real ASR (not implemented)."""
-        settings = Settings(provider_mode="real")
+    def test_create_asr_azure_requires_credentials(self):
+        """Azure ASR requires api_key and region."""
+        settings = Settings(
+            provider_mode="real",
+            asr_provider="azure",
+            azure_speech_key="",  # Missing
+            azure_speech_region=""  # Missing
+        )
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
             factory.create_asr()
 
-        assert "not yet implemented" in exc_info.value.message
+        assert "AZURE_SPEECH_KEY" in exc_info.value.message or "未配置" in exc_info.value.message
 
-    def test_create_tts_real_raises(self):
-        """Should raise ProviderError for real TTS (not implemented)."""
-        settings = Settings(provider_mode="real")
+    def test_create_tts_azure_requires_credentials(self):
+        """Azure TTS requires api_key and region."""
+        settings = Settings(
+            provider_mode="real",
+            tts_provider="azure",
+            azure_speech_key="",  # Missing
+            azure_speech_region=""  # Missing
+        )
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
             factory.create_tts()
 
-        assert "not yet implemented" in exc_info.value.message
+        assert "AZURE_SPEECH_KEY" in exc_info.value.message or "未配置" in exc_info.value.message
 
     def test_create_llm_real_raises(self):
-        """Should raise ProviderError for real LLM (not implemented)."""
-        settings = Settings(provider_mode="real")
+        """Unknown real LLM providers are not implemented."""
+        settings = Settings(provider_mode="real", llm_provider="")
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
@@ -102,14 +114,74 @@ class TestProviderFactory:
         assert "not yet implemented" in exc_info.value.message
 
     def test_create_embedder_real_raises(self):
-        """Should raise ProviderError for real embedder (not implemented)."""
-        settings = Settings(provider_mode="real")
+        """Unknown real embedders are not implemented."""
+        settings = Settings(provider_mode="real", embed_provider="")
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
             factory.create_embedder()
 
         assert "not yet implemented" in exc_info.value.message
+
+    def test_mock_mode_ignores_real_providers(self):
+        """PROVIDER_MODE=mock returns mocks even when real providers are configured."""
+        settings = Settings(
+            provider_mode="mock",
+            llm_provider="deepseek",
+            deepseek_api_key="sk-test",
+            embed_provider="ollama",
+        )
+        factory = ProviderFactory(settings)
+
+        assert isinstance(factory.create_llm(), ScriptedLLM)
+        assert isinstance(factory.create_llm(for_demo=True), DemoMockLLM)
+        assert isinstance(factory.create_embedder(), HashEmbedder)
+
+    def test_create_llm_deepseek(self):
+        """Real mode with LLM_PROVIDER=deepseek builds DeepSeekLLM and does not call the network."""
+        settings = Settings(
+            provider_mode="real",
+            llm_provider="deepseek",
+            deepseek_api_key="sk-test",
+            deepseek_base_url="https://api.deepseek.com",
+            deepseek_model="deepseek-flash",
+        )
+        llm = ProviderFactory(settings).create_llm(for_demo=True)
+
+        assert isinstance(llm, DeepSeekLLM)
+        assert llm.name == "deepseek"
+        assert llm.model == "deepseek-flash"
+
+    def test_create_llm_deepseek_requires_key(self):
+        """A missing DeepSeek key fails before any request."""
+        settings = Settings(
+            provider_mode="real",
+            llm_provider="deepseek",
+            deepseek_api_key="",
+        )
+        factory = ProviderFactory(settings)
+
+        with pytest.raises(ProviderError) as exc_info:
+            factory.create_llm()
+
+        assert exc_info.value.code == ErrorCode.LLM_FAILED
+        assert exc_info.value.retryable is False
+
+    def test_create_embedder_ollama(self):
+        """Real mode with EMBED_PROVIDER=ollama builds the local embedder."""
+        settings = Settings(
+            provider_mode="real",
+            embed_provider="ollama",
+            ollama_host="http://localhost:11434",
+            embed_model="bge-m3",
+        )
+        embedder = ProviderFactory(settings).create_embedder()
+
+        assert isinstance(embedder, OllamaEmbedder)
+        assert embedder.name == "ollama"
+        assert embedder.dim == 1024
+        assert embedder.model == "bge-m3"
+        assert embedder.host == "http://localhost:11434"
 
 
 class TestDeps:

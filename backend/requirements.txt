@@ -4,6 +4,7 @@ pydantic>=2.0
 pydantic-settings
 numpy
 httpx
+openai
 pyyaml
 langgraph
 mem0ai
