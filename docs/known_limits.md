@@ -1,16 +1,18 @@
 # VoiceDesk — Known Limits (Demo Build)
 
-**Status snapshot:** 2026-12-05 final sweep  
-**Build version:** P0 feature-complete + evaluation system (T24)
+**Status snapshot:** 2026-12-05 T27 final freeze  
+**Build version:** P0 feature-complete + optional flagged features (T22-T26 merged)
 
 ---
 
 ## What Works
 
 ### Test Coverage
-- **Unit tests:** 674 tests passing (`pytest -q`)
+- **Backend suite:** 699 tests passing, 1 skipped (`pytest -q`)
+- **Backend suite with ENABLE_RESCHEDULE=true:** 700 tests passing
+- **Backend suite with ENABLE_FILLER=true:** 701 tests passing, 1 skipped
 - **Mock evaluation:** 40/40 cases (100%) across all 13 categories
-- **Frontend build:** Clean production build (249ms)
+- **Frontend build:** Clean production build (298ms)
 
 ### Evaluation Categories (40/40)
 All categories pass in mock mode:
@@ -44,6 +46,15 @@ All categories pass in mock mode:
 - ✅ **Identity (identify):** Caller identification and verification
 - ✅ **Forget (forget):** Memory erasure on user request
 
+### Optional and Operational Features
+- ✅ **Appointment rescheduling (T26):** `ENABLE_RESCHEDULE=false` by default. When enabled, the agent can propose a new slot and applies the change only after explicit confirmation. Verified with 700 tests passing under flag.
+- ✅ **Filler and pre-synthesis (T23):** `ENABLE_FILLER=false` by default. When enabled, the first eligible tool call emits `filler_checking`; startup fills the in-memory `PRESYNTH_CACHE` for fixed templates and supported languages. Verified with 701 tests passing, 1 skipped under flag.
+- ✅ **Router threshold calibration (T24):** `python -m app.eval.calibrate --provider mock` runs the router-threshold grid search and prints a suggested configuration.
+- ✅ **Eval comparison view (T24):** EvalView compares two saved results, including pass-rate delta, per-category results, and differing cases.
+- ✅ **VAD and barge-in (T22):** `ENABLE_BARGE_IN_VAD=false` by default. When enabled, the client VAD state machine (§6.8 thresholds: 500ms noise floor calibration, 60ms speech start, 200ms barge-in during playback, 700ms speech end, 200ms pre-roll buffer) auto-segments speech and supports interrupting an active turn. Push-to-talk remains unchanged when disabled. Note: VAD barge-in is headphones-only (browser echo cancellation on Web Audio playback is unreliable).
+- ✅ **Staff operations (T26):** Staff can mark open handoffs as resolved, and the staff overview includes `names_to_review`.
+- ✅ **Unihan fallback (T23):** Name alignment uses `backend/data/unihan_readings.json` when available. The bundled file is a 20-character offline fallback, not the full Unicode Unihan data set.
+
 ### Infrastructure
 - ✅ LangGraph agent orchestration with router → skill → tool → response pipeline
 - ✅ Mock providers (`DemoMockLLM`, `DemoMockASR`, `DemoMockTTS`) for local testing
@@ -55,32 +66,7 @@ All categories pass in mock mode:
 
 ---
 
-## What Does Not Work (P1 Features — Flagged Off)
-
-### T22: VAD and Auto-Interruption
-**Status:** Not implemented  
-**Flag:** `ENABLE_BARGE_IN_VAD=false` (flag defined in TECH_PLAN §13.7, not yet implemented in config)  
-**Impact:** Users must press a button to start/stop speaking. No voice activity detection or barge-in support.  
-**Priority:** P1
-
-### T23: Filler Phrases, Template Pre-synthesis, Unihan Pronunciation
-**Status:** Partially stubbed  
-**Flags:**
-- `ENABLE_FILLER=false` — no transitional filler phrases ("嗯…", "let me check…")
-- `ENABLE_UNIHAN=false` — no Cantonese/Mandarin pronunciation alignment for rare characters
-
-**Impact:**
-- Agent responses have no conversational filler (sounds robotic in long pauses)
-- TTS may mispronounce rare Chinese names/characters
-- Templates are synthesized on-demand (startup not affected, but first-use latency exists)
-
-**Priority:** P1
-
-### T26: Appointment Rescheduling
-**Status:** Not implemented  
-**Flag:** `ENABLE_RESCHEDULE=false` (default)  
-**Impact:** Users can only cancel and re-book; no direct "move my appointment to Thursday" flow.  
-**Priority:** P1
+## What Does Not Work
 
 ### ENABLE_VOICE_CONFIRM
 **Status:** Flag exists in `config.py` but not implemented  
@@ -104,17 +90,11 @@ All categories pass in mock mode:
 - doctor_branch: 6/6 (100%)
 - codeswitch: 6/6 (100%)
 
-### EvalView Calibration
-**Status:** Stub only  
-**File:** `backend/app/eval/calibrate.py` contains only `embedding_threshold_hint()` helper  
-**Impact:** Comparison view and threshold calibration features are not implemented. Only basic threshold hint is available.  
-**Priority:** P1
-
 ---
 
 ## Known Bugs (Open Issues)
 
-None critical at P0 scope. All 674 unit tests pass; 40/40 eval cases pass in mock mode.
+None critical at P0 scope. All 701 backend tests pass (1 skipped); 40/40 eval cases pass in mock mode.
 
 Minor observations:
 - **Pytest warning:** `asyncio_default_fixture_loop_scope` unset (cosmetic, does not affect results)
@@ -132,7 +112,7 @@ Minor observations:
 ### Voice Modalities
 - **Real-time streaming ASR:** Not wired. Mock ASR returns full transcript immediately.
 - **Partial transcripts / interim results:** Not surfaced in UI.
-- **Audio interruption handling:** Requires T22 VAD; currently not supported.
+- **VAD availability:** Auto-segmentation and barge-in require `ENABLE_BARGE_IN_VAD=true`; the default interaction remains push-to-talk.
 
 ### Concurrency and Scale
 - **SQLite single-writer:** Not tested under concurrent booking load. No row-level locking or retry logic for slot contention.
@@ -164,7 +144,7 @@ This build is **feature-complete for P0 scope** and suitable for a **local contr
 
 It is **not suitable for production deployment** without:
 1. Real ASR/TTS provider integration and end-to-end testing
-2. P1 features (VAD, filler, reschedule, voice confirmation)
+2. Voice confirmation for phone-only confirmation flows
 3. Authentication, authorization, and audit logging
 4. Encryption, data retention policies, and compliance validation
 5. Concurrency testing and rate limiting
@@ -172,10 +152,12 @@ It is **not suitable for production deployment** without:
 
 ---
 
-**Last verified:** 2026-12-05  
+**Last verified:** 2026-12-05 T27 freeze  
 **Command reproducibility:**
 ```bash
-cd backend && pytest -q  # 674 passed
-cd backend && python -m app.eval.run --set text --provider mock  # 40/40
-cd frontend && npm run build  # ✓ built in 249ms
+cd backend && .venv/bin/pytest -q  # 699 passed, 1 skipped
+cd backend && ENABLE_RESCHEDULE=true .venv/bin/pytest -q  # 700 passed
+cd backend && ENABLE_FILLER=true .venv/bin/pytest -q  # 701 passed, 1 skipped
+cd backend && .venv/bin/python -m app.eval.run --set text --provider mock  # 40/40 (100%)
+cd frontend && npm run build  # ✓ built in 298ms
 ```
