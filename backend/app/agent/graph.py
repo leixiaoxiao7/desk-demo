@@ -646,31 +646,40 @@ def memory_write_allowed(state: GraphState, turn) -> bool:
     return True
 
 
-async def create_handoff(turn, deps, reason: str):
+async def create_handoff(turn, deps, reason: str, history=None):
     """Create handoff record per §7.5."""
-    # Get recent history (last 3 turns, redacted)
+    import secrets
     from app.memory.privacy import redact_pii
 
-    recent = []
-    for entry in turn.history._turns[-3:]:
-        recent.append({
-            "user": redact_pii(entry.user_text),
-            "assistant": entry.assistant_text,
-        })
+    # Build transcript excerpt
+    if history is not None:
+        # Get last 3 turns from history, redact PII
+        recent_turns = []
+        for entry in history._turns[-3:]:
+            user_part = redact_pii(entry.user_text) if hasattr(entry, 'user_text') else ""
+            asst_part = entry.assistant_text if hasattr(entry, 'assistant_text') else ""
+            recent_turns.append(f"User: {user_part}\nAssistant: {asst_part}")
+        transcript_excerpt = "\n\n".join(recent_turns)
+    else:
+        # Fallback to current turn's user text
+        transcript_excerpt = redact_pii(turn.user_text) if hasattr(turn, 'user_text') and turn.user_text else "[no transcript]"
 
-    handoff_data = {
-        "session_id": turn.session.session_id,
-        "patient_id": turn.session.patient_id,
-        "reason": reason,
-        "context": recent,
-        "created_at": turn.now.isoformat(),
-    }
+    # Generate handoff ID: "HF" + 6 random digits
+    handoff_id = "HF" + "".join(str(secrets.randbelow(10)) for _ in range(6))
 
-    # Store handoff (simplified: just log it)
-    logger.info(f"Handoff created: {handoff_data}")
+    # Insert into database
+    await deps.repo.insert_handoff(
+        handoff_id=handoff_id,
+        session_id=turn.session.session_id,
+        reason=reason,
+        transcript_excerpt=transcript_excerpt,
+        created_at=turn.now.isoformat(),
+    )
 
-    # Emit event
-    await turn.emit("handoff_created", {"reason": reason})
+    logger.info(f"Handoff created: {handoff_id}, reason={reason}")
+
+    # Emit event with handoff_id
+    await turn.emit("handoff_created", {"handoff_id": handoff_id, "reason": reason})
 
 
 def json_error(code: str, message: str) -> str:

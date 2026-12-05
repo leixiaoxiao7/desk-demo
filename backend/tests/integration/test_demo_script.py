@@ -263,13 +263,7 @@ async def test_demo_act6_medical_refusal():
 
 @pytest.mark.asyncio
 async def test_demo_act6_handoff_request():
-    """Act 6b: Handoff request.
-
-    Note: Handoff has a bug (turn.history attribute error in graph.py:655).
-    Skipping handoff_created assertion until bug is fixed.
-    """
-    pytest.skip("Handoff implementation has bug: 'TurnContext' object has no attribute 'history'")
-
+    """Act 6b: Handoff request."""
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as ws:
             ws.send_json(_hello())

@@ -162,3 +162,93 @@ async def get_latest_eval() -> dict[str, Any]:
 
     latest_filename = results_list["results"][0]["filename"]
     return await get_eval_result(latest_filename)
+
+
+@router.get("/api/staff/overview")
+async def get_staff_overview() -> dict[str, Any]:
+    """Get staff overview: handoffs and today's assistant appointments per §13.6.
+
+    Returns:
+        {
+            handoffs: [{id, reason, transcript_excerpt, created_at, status}],
+            appointments_today: [{ref, patient_name, phone_last4, doctor_name, start_time, service_name}]
+        }
+    """
+    from app.deps import get_deps
+    from datetime import datetime
+
+    deps = get_deps()
+
+    # Get handoffs
+    handoffs = await deps.repo.list_handoffs(limit=50)
+
+    # Get today's ISO date
+    now = datetime.now()
+    today_iso = now.strftime("%Y-%m-%d")
+
+    # Get today's assistant appointments
+    appts_raw = await deps.repo.list_today_assistant_appointments(today_iso)
+
+    # Build appointments_today with doctor/service names and phone_last4
+    appointments_today = []
+    for appt in appts_raw:
+        # Find doctor name
+        doctor_name = appt["doctor_id"]  # fallback
+        for doc in deps.clinic_data.get("doctors", []):
+            if doc.get("id") == appt["doctor_id"]:
+                doctor_name = doc.get("name_zh") or doc.get("name_en") or appt["doctor_id"]
+                break
+
+        # Find service name
+        service_name = appt["service_id"]  # fallback
+        for svc in deps.clinic_data.get("services", []):
+            if svc.get("id") == appt["service_id"]:
+                service_name = svc.get("name_zh") or svc.get("name_en") or appt["service_id"]
+                break
+
+        # Extract last 4 digits of phone
+        phone = appt.get("phone", "")
+        phone_last4 = phone[-4:] if len(phone) >= 4 else phone
+
+        appointments_today.append({
+            "ref": appt["ref"],
+            "patient_name": appt["patient_name"],
+            "phone_last4": phone_last4,
+            "doctor_name": doctor_name,
+            "start_time": appt["start"],
+            "service_name": service_name,
+        })
+
+    return {
+        "handoffs": handoffs,
+        "appointments_today": appointments_today,
+    }
+
+
+@router.get("/api/kb")
+async def get_kb_info() -> dict[str, Any]:
+    """Get knowledge base info per §13.6.
+
+    Returns:
+        {files: [{doc_id, title, chunks: n}], loaded: bool}
+    """
+    from app.deps import get_deps
+
+    deps = get_deps()
+    kb = deps.knowledge_index
+
+    if kb is None or kb.chunks is None:
+        return {"files": [], "loaded": False}
+
+    # Build files list from chunks
+    files_dict: dict[str, dict] = {}
+    for chunk in kb.chunks:
+        doc_id = chunk.get("doc_id", "unknown")
+        title = chunk.get("title", "Unknown")
+
+        if doc_id not in files_dict:
+            files_dict[doc_id] = {"doc_id": doc_id, "title": title, "chunks": 0}
+
+        files_dict[doc_id]["chunks"] += 1
+
+    return {"files": list(files_dict.values()), "loaded": True}

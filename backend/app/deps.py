@@ -33,6 +33,7 @@ class Deps:
     tool_registry: "Any"
     knowledge_index: "Any"
     guard: "Any"
+    repo: "Any"
 
     # Data
     clinic_data: dict
@@ -134,6 +135,14 @@ def get_deps() -> Deps:
         # Load RAG index
         kb_dir = Path(__file__).parent.parent / "data" / "kb"
         knowledge_index = KnowledgeIndex(embedder, kb_dir) if kb_dir.exists() else None
+        if knowledge_index is not None:
+            try:
+                knowledge_index.load()
+            except (FileNotFoundError, ValueError) as exc:
+                import logging
+
+                logging.getLogger(__name__).warning("RAG index not loaded: %s", exc)
+                knowledge_index = None
 
         # Create guard
         guard = SafetyGuard()
@@ -151,6 +160,7 @@ def get_deps() -> Deps:
             tool_registry=tool_registry,
             knowledge_index=knowledge_index,
             guard=guard,
+            repo=repo,
             clinic_data=clinic_data,
             settings=settings,
         )

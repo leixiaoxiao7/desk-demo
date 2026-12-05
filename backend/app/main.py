@@ -34,16 +34,30 @@ app.add_middleware(
 
 @app.get("/health")
 async def health():
-    """Health check endpoint."""
+    """Health check endpoint per §13.6."""
+    from app.deps import get_deps
+
+    deps = get_deps()
+
+    # Get provider names from deps
+    providers = {
+        "asr": deps.asr.name if hasattr(deps.asr, "name") else "unknown",
+        "llm": deps.llm.name if hasattr(deps.llm, "name") else "unknown",
+        "tts": deps.tts.name if hasattr(deps.tts, "name") else "unknown",
+        "memory": settings.memory_backend,
+    }
+
+    # Get kb_chunks
+    kb_chunks = None
+    if deps.knowledge_index is not None and deps.knowledge_index.chunks is not None:
+        kb_chunks = len(deps.knowledge_index.chunks)
+
     return {
         "status": "ok",
-        "providers": {
-            "asr": "mock",
-            "llm": "mock",
-            "tts": "mock",
-            "memory": "mock",
-        },
+        "providers": providers,
+        "memory_backend": settings.memory_backend,
         "langgraph": settings.use_langgraph,
+        "kb_chunks": kb_chunks,
     }
 
 

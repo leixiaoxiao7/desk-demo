@@ -290,6 +290,60 @@ class Repository:
         )
         return [(r["doctor_id"], r["start"]) for r in rows]
 
+    async def insert_handoff(
+        self,
+        handoff_id: str,
+        session_id: str,
+        reason: str,
+        transcript_excerpt: str,
+        created_at: str,
+    ) -> None:
+        """Insert a handoff record."""
+        await self.execute(
+            """
+            INSERT INTO handoffs (id, session_id, reason, transcript_excerpt, created_at, status)
+            VALUES (?, ?, ?, ?, ?, 'open')
+            """,
+            (handoff_id, session_id, reason, transcript_excerpt, created_at),
+        )
+
+    async def list_handoffs(self, limit: int = 50) -> list[dict]:
+        """List handoffs ordered by created_at DESC."""
+        rows = await self.execute(
+            """
+            SELECT id, reason, transcript_excerpt, created_at, status
+            FROM handoffs
+            ORDER BY created_at DESC
+            LIMIT ?
+            """,
+            (limit,),
+            fetch_all=True,
+        )
+        return rows
+
+    async def list_today_assistant_appointments(self, today_iso_date: str) -> list[dict]:
+        """List today's assistant-created booked appointments with doctor and service names.
+
+        Args:
+            today_iso_date: ISO date string (e.g., '2026-12-07')
+
+        Returns:
+            List of dicts with: ref, patient_name, phone, start, doctor_name, service_name
+        """
+        rows = await self.execute(
+            """
+            SELECT a.ref, a.patient_name, a.phone, a.start, a.doctor_id, a.service_id
+            FROM appointments a
+            WHERE a.created_by = 'assistant'
+              AND a.status = 'booked'
+              AND a.start LIKE ? || '%'
+            ORDER BY a.start
+            """,
+            (today_iso_date,),
+            fetch_all=True,
+        )
+        return rows
+
     async def clear_all_data(self) -> None:
         """Clear all data from all tables."""
         await self._execute_script("""
