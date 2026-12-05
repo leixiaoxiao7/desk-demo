@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     enable_voice_confirm: bool = Field(default=False, alias="ENABLE_VOICE_CONFIRM")
     enable_vad: bool = Field(default=False, alias="ENABLE_VAD")
 
+    # Mock provider settings
+    mock_asr_text: str = Field(default="你好", alias="MOCK_ASR_TEXT")
+
     # Session settings
     session_resume_s: int = Field(default=600, alias="SESSION_RESUME_S")
     max_sessions: int = Field(default=100, alias="MAX_SESSIONS")
