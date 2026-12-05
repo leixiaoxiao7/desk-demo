@@ -10,3 +10,5 @@ Run **Shell** commands without asking the user each time for this repo: installs
 **Do not**: read `backend/.env`, print or commit secrets, or run destructive git (`add`, `commit`, `push`, `reset`, `checkout`, `restore`, `stash`, `clean`, `rebase`, `merge`, `tag`). Git read-only is OK.
 
 Follow `CLAUDE.md` and the active task card in `docs/TECH_PLAN.md` §18.5.
+
+Token economy: never read `docs/TECH_PLAN.md` whole — open `docs/TECH_PLAN_INDEX.md`, then read only the listed line ranges. Grep before reading; never re-read unchanged files; use quiet output (`pytest -q`, `tail -50`).
