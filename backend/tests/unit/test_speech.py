@@ -31,6 +31,7 @@ class MockSettings:
     tts_voice_yue: str = "yue-voice"
     tts_voice_en: str = "en-voice"
     tts_voice_zh: str = "zh-voice"
+    enable_filler: bool = False  # Disable filler for unit tests
 
 
 @dataclass
@@ -94,6 +95,10 @@ class MockTurn:
 @pytest.fixture
 def deps():
     """Create mock dependencies."""
+    # Clear presynthesis cache to ensure test isolation
+    from app.voice.speech import PRESYNTH_CACHE
+    PRESYNTH_CACHE.clear()
+
     return MockDeps(
         tts=MockTTS(),
         settings=MockSettings(),
