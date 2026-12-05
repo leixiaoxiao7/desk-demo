@@ -1,17 +1,49 @@
 <template>
   <div id="app">
-    <h1>VoiceDesk</h1>
-    <p>Trilingual voice front desk - Ready for development</p>
+    <DeskView v-if="currentView === 'desk'" />
+    <StaffView v-else-if="currentView === 'staff'" />
   </div>
 </template>
 
 <script setup lang="ts">
-// Placeholder component for T01
+import { ref, onMounted, onUnmounted } from "vue";
+import DeskView from "./views/DeskView.vue";
+import StaffView from "./views/StaffView.vue";
+
+const currentView = ref("desk");
+
+function updateView() {
+  const hash = window.location.hash.slice(1); // Remove #
+  if (hash === "/staff") {
+    currentView.value = "staff";
+  } else {
+    currentView.value = "desk";
+  }
+}
+
+onMounted(() => {
+  updateView();
+  window.addEventListener("hashchange", updateView);
+});
+
+onUnmounted(() => {
+  window.removeEventListener("hashchange", updateView);
+});
 </script>
 
-<style scoped>
-h1 {
-  font-size: 2em;
-  margin-bottom: 0.5em;
+<style>
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+#app {
+  width: 100%;
+  height: 100vh;
+  overflow: hidden;
 }
 </style>
