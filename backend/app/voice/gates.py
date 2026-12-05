@@ -5,8 +5,11 @@ See TECH_PLAN §6.6.
 """
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -113,18 +116,21 @@ class SentenceGates:
             label = f"{label_type}{num}"
             if label not in self._issued:
                 # Remove invalid citation and continue
+                logger.info("gate blocked: citation_invalid %r", sentence[:80])
                 return GateResult(
                     allowed=False, reason="citation_invalid"
                 )
 
         # Gate 3: Overreach claims
         if self._overreach_re.search(sentence):
+            logger.info("gate blocked: blocked_claim %r", sentence[:80])
             return GateResult(
                 allowed=False, reason="blocked_claim"
             )
 
         # Gate 4: Medical advice
         if self._medical_re.search(sentence):
+            logger.info("gate blocked: medical_advice %r", sentence[:80])
             return GateResult(
                 allowed=False, reason="medical_advice"
             )

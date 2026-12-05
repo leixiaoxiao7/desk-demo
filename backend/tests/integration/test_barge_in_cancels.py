@@ -5,185 +5,151 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from app.runtime import turn as turn_module
+from tests.integration.conftest import recv_json
 
-_BARGE_DELAY_S = 5.0
+# The mock pipeline finishes a text turn in milliseconds, so a barge-in
+# racing it is flaky. Holding the LLM stream open for this long keeps the
+# turn in flight until we interrupt it.
+LLM_DELAY_S = 0.5
+
+
+def _slow_demo_llm(monkeypatch):
+    """Patch DemoMockLLM.stream to sleep before its first event."""
+    from app.providers.mock import DemoMockLLM
+
+    orig_stream = DemoMockLLM.stream
+
+    async def slow_stream(self, messages, tools, *, temperature=0.2, max_tokens=600):
+        await asyncio.sleep(LLM_DELAY_S)
+        async for event in orig_stream(
+            self, messages, tools, temperature=temperature, max_tokens=max_tokens
+        ):
+            yield event
+
+    monkeypatch.setattr(DemoMockLLM, "stream", slow_stream)
+
+
+def _hello():
+    return {
+        "type": "hello",
+        "id": "test-hello",
+        "ts": 1234567890000,
+        "turn_no": None,
+        "payload": {
+            "lang_mode": "en",
+            "client": {"ua": "test", "sample_rate": 16000},
+        },
+    }
+
+
+def _text_input(event_id: str, text: str):
+    return {
+        "type": "text_input",
+        "id": event_id,
+        "ts": 1234567890001,
+        "turn_no": None,
+        "payload": {"text": text},
+    }
+
+
+def _start_turn_and_wait_thinking(websocket, text: str):
+    """Start a text turn and wait for its thinking state."""
+    websocket.send_json(_text_input("test-text", text))
+    msg = websocket.receive_json()
+    assert msg["type"] == "state"
+    assert msg["payload"]["phase"] == "thinking"
+
+
+def _interrupt_and_assert_cancelled(websocket, interrupt: dict):
+    """Send an interrupt event and verify the in-flight turn is cancelled.
+
+    The cancelled turn's finally block emits turn_summary (flags contains
+    "cancelled") and the idle state before the turn_cancelled ack.
+    """
+    websocket.send_json(interrupt)
+    seen = []
+    while True:
+        msg = recv_json(websocket)
+        seen.append(msg)
+        if msg["type"] == "turn_cancelled":
+            break
+    assert msg["payload"]["turn_no"] == 1
+    summaries = [e for e in seen if e["type"] == "turn_summary"]
+    assert summaries, f"cancelled turn did not emit turn_summary in {[e['type'] for e in seen]}"
+    assert "cancelled" in summaries[0]["payload"]["summary"]["flags"]
+
+
+def _run_second_turn_and_assert_complete(websocket):
+    """Start another turn and verify it completes normally (turn 2)."""
+    websocket.send_json(_text_input("test-text2", "Second message"))
+    while True:
+        msg = recv_json(websocket)
+        if msg["type"] == "turn_summary":
+            break
+    assert msg["payload"]["summary"]["turn_no"] == 2
+    assert "cancelled" not in msg["payload"]["summary"]["flags"]
+
+
+def _drain_hello(websocket):
+    websocket.receive_json()  # hello_ack
+    websocket.receive_json()  # state
+    websocket.receive_json()  # greeting
 
 
 @pytest.mark.asyncio
-async def test_barge_in_cancels_current_turn():
+async def test_barge_in_cancels_current_turn(monkeypatch):
     """Test that barge_in event cancels the current turn."""
-    turn_module.PLACEHOLDER_DELAY_S = _BARGE_DELAY_S
-    try:
-        await _test_barge_in_cancels_current_turn()
-    finally:
-        turn_module.PLACEHOLDER_DELAY_S = 0.0
-
-
-async def _test_barge_in_cancels_current_turn():
+    _slow_demo_llm(monkeypatch)
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
-            # Send hello
-            hello = {
-                "type": "hello",
-                "id": "test-hello",
-                "ts": 1234567890000,
-                "turn_no": None,
-                "payload": {
-                    "lang_mode": "en",
-                    "client": {"ua": "test", "sample_rate": 16000},
-                },
-            }
-            websocket.send_json(hello)
-
-            # Drain hello_ack, state, greeting
-            websocket.receive_json()  # hello_ack
-            websocket.receive_json()  # state
-            websocket.receive_json()  # greeting
+            websocket.send_json(_hello())
+            _drain_hello(websocket)
 
             # Start a text turn
-            text_input = {
-                "type": "text_input",
-                "id": "test-text",
-                "ts": 1234567890001,
-                "turn_no": None,
-                "payload": {"text": "First message"},
-            }
-            websocket.send_json(text_input)
+            _start_turn_and_wait_thinking(websocket, "First message")
 
-            # Receive state: thinking
-            msg = websocket.receive_json()
-            assert msg["type"] == "state"
-            assert msg["payload"]["phase"] == "thinking"
-
-            # Immediately send barge_in
-            barge_in = {
+            # Send barge_in while the turn is still thinking
+            _interrupt_and_assert_cancelled(websocket, {
                 "type": "barge_in",
                 "id": "test-barge",
                 "ts": 1234567890002,
                 "turn_no": 1,
                 "payload": {"turn_no": 1},
-            }
-            websocket.send_json(barge_in)
+            })
 
-            # Expect either turn_cancelled or the turn completed before cancel
-            # (placeholder turn is very fast, so it might finish first)
-            msg = websocket.receive_json()
-            # Accept either turn_cancelled or assistant_sentence (turn completed)
-            assert msg["type"] in ["turn_cancelled", "assistant_sentence"]
-
-            # Drain any remaining messages from the first turn
-            for _ in range(5):
-                try:
-                    websocket.receive_json(timeout=0.1)
-                except:
-                    break
-
-            # Start a new turn to verify session is still working
-            text_input2 = {
-                "type": "text_input",
-                "id": "test-text2",
-                "ts": 1234567890003,
-                "turn_no": None,
-                "payload": {"text": "Second message"},
-            }
-            websocket.send_json(text_input2)
-
-            # Expect state: thinking
-            msg = websocket.receive_json()
-            assert msg["type"] == "state"
-            assert msg["payload"]["phase"] == "thinking"
-
-            # Expect assistant_sentence
-            msg = websocket.receive_json()
-            assert msg["type"] == "assistant_sentence"
-            assert "Second message" in msg["payload"]["display_text"]
+            # Session still works: a new turn completes normally.
+            _run_second_turn_and_assert_complete(websocket)
 
 
 @pytest.mark.asyncio
-async def test_audio_start_cancels_current_turn():
+async def test_audio_start_cancels_current_turn(monkeypatch):
     """Test that audio_start implicitly cancels current turn."""
-    turn_module.PLACEHOLDER_DELAY_S = _BARGE_DELAY_S
-    try:
-        await _test_audio_start_cancels_current_turn()
-    finally:
-        turn_module.PLACEHOLDER_DELAY_S = 0.0
-
-
-async def _test_audio_start_cancels_current_turn():
+    _slow_demo_llm(monkeypatch)
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
-            # Send hello
-            hello = {
-                "type": "hello",
-                "id": "test-hello",
-                "ts": 1234567890000,
-                "turn_no": None,
-                "payload": {
-                    "lang_mode": "en",
-                    "client": {"ua": "test", "sample_rate": 16000},
-                },
-            }
-            websocket.send_json(hello)
-
-            # Drain initial messages
-            websocket.receive_json()  # hello_ack
-            websocket.receive_json()  # state
-            websocket.receive_json()  # greeting
+            websocket.send_json(_hello())
+            _drain_hello(websocket)
 
             # Start a text turn
-            text_input = {
-                "type": "text_input",
-                "id": "test-text",
-                "ts": 1234567890001,
-                "turn_no": None,
-                "payload": {"text": "First message"},
-            }
-            websocket.send_json(text_input)
+            _start_turn_and_wait_thinking(websocket, "First message")
 
-            # Receive state: thinking
-            msg = websocket.receive_json()
-            assert msg["type"] == "state"
-            assert msg["payload"]["phase"] == "thinking"
-
-            # Send audio_start (should cancel current turn)
-            audio_start = {
+            # Send audio_start: implicitly cancels the in-flight turn.
+            _interrupt_and_assert_cancelled(websocket, {
                 "type": "audio_start",
                 "id": "test-audio",
                 "ts": 1234567890002,
                 "turn_no": None,
                 "payload": {"format": "pcm16", "sample_rate": 16000},
-            }
-            websocket.send_json(audio_start)
+            })
 
-            msg = websocket.receive_json()
-            assert msg["type"] == "turn_cancelled"
-            assert msg["payload"]["turn_no"] == 1
-
-            # Send audio_cancel to clean up
-            audio_cancel = {
+            # Cancel recording without sending audio
+            websocket.send_json({
                 "type": "audio_cancel",
                 "id": "test-cancel",
                 "ts": 1234567890003,
                 "turn_no": None,
                 "payload": {},
-            }
-            websocket.send_json(audio_cancel)
+            })
 
-            # Start a new text turn to verify session is still working
-            text_input2 = {
-                "type": "text_input",
-                "id": "test-text2",
-                "ts": 1234567890004,
-                "turn_no": None,
-                "payload": {"text": "Second message"},
-            }
-            websocket.send_json(text_input2)
-
-            msg = websocket.receive_json()
-            assert msg["type"] == "state"
-            assert msg["payload"]["phase"] == "thinking"
-
-            msg = websocket.receive_json()
-            assert msg["type"] == "assistant_sentence"
-            assert "Second message" in msg["payload"]["display_text"]
+            # Session still works: a new turn completes normally.
+            _run_second_turn_and_assert_complete(websocket)

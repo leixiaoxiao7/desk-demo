@@ -63,3 +63,27 @@ def memory_write_allowed(patient_consented: bool, skill: str | None, is_terminal
         return False
 
     return True
+
+
+def get_soft_memory(settings) -> SoftMemory:
+    """Get soft memory backend based on settings.
+
+    Args:
+        settings: Settings with memory_backend
+
+    Returns:
+        SoftMemory implementation
+    """
+    backend = settings.memory_backend
+
+    if backend == "mem0":
+        from app.memory.mem0_adapter import Mem0Adapter
+        return Mem0Adapter(settings)
+    elif backend == "local":
+        from app.memory.local_adapter import LocalMemoryAdapter
+        return LocalMemoryAdapter()
+    else:
+        # Default to mock
+        from app.memory.mock_memory import MockSoftMemory
+        return MockSoftMemory()
+

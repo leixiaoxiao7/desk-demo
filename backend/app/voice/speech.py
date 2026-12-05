@@ -10,7 +10,10 @@ See TECH_PLAN §6.6 and §12.3.
 from __future__ import annotations
 
 import asyncio
+import logging
 from typing import TYPE_CHECKING, Any
+
+logger = logging.getLogger(__name__)
 
 from app.agent import templates
 from app.protocol import frames
@@ -107,6 +110,7 @@ class SpeechOutput:
 
         Splits into sentences and enqueues for synthesis.
         """
+        logger.info("speech.feed: %r", delta[:100])
         sentences = self.splitter.feed(delta)
         for sentence in sentences:
             await self._enqueue_sentence(sentence)

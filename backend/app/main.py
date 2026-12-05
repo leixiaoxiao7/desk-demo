@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import ws
+from app.api import http, ws
 from app.config import settings
 
 
@@ -49,6 +49,9 @@ async def health():
 
 # Mount WebSocket route
 app.include_router(ws.router)
+
+# Mount HTTP API routes
+app.include_router(http.router)
 
 # Mount smoke test page
 @app.get("/smoke")

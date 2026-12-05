@@ -5,6 +5,7 @@ import asyncio
 import json
 import logging
 import time
+from datetime import datetime
 from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -90,6 +91,14 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         while True:
             message = await websocket.receive()
+
+            # Client disconnected: leave cleanly. Without this check the
+            # disconnect message falls through to `continue`, and the next
+            # receive() raises WebSocketDisconnected — a spurious error
+            # traceback on every normal disconnect.
+            if message["type"] == "websocket.disconnect":
+                logger.info("WebSocket disconnected by client")
+                break
 
             # Handle binary frames (audio)
             if "bytes" in message:
@@ -293,91 +302,266 @@ async def websocket_endpoint(websocket: WebSocket):
                 await send_error(ErrorCode.HELLO_REQUIRED, "Send hello first")
                 continue
 
-            # Dispatch event
-            if event_type == "set_lang_mode":
-                session.state.lang_mode = payload.lang_mode
-                await outbox.send_json({
-                    "type": "state",
-                    "id": f"state_{time.time_ns()}",
-                    "ts": int(time.time() * 1000),
-                    "turn_no": None,
-                    "payload": {
-                        "phase": "idle",
-                        "lang_mode": session.state.lang_mode,
-                        "reply_lang": None,
-                        "patient": None,
-                        "pending": None,
-                    },
-                })
+            # Dispatch event. A single bad handler must not kill the whole
+            # session loop (a payload field mismatch once dropped every
+            # later turn), so isolate handler exceptions per message.
+            try:
+                if event_type == "set_lang_mode":
+                    session.state.lang_mode = payload.lang_mode
+                    await outbox.send_json({
+                        "type": "state",
+                        "id": f"state_{time.time_ns()}",
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "phase": "idle",
+                            "lang_mode": session.state.lang_mode,
+                            "reply_lang": None,
+                            "patient": None,
+                            "pending": None,
+                        },
+                    })
 
-            elif event_type == "text_input":
-                if len(payload.text) > 500:
-                    await send_error(ErrorCode.TEXT_TOO_LONG, "Text exceeds 500 chars")
-                    continue
+                elif event_type == "text_input":
+                    if len(payload.text) > 500:
+                        await send_error(ErrorCode.TEXT_TOO_LONG, "Text exceeds 500 chars")
+                        continue
 
-                await session.start_turn(TextInput(text=payload.text))
+                    await session.start_turn(TextInput(text=payload.text))
 
-            elif event_type == "audio_start":
-                cancelled_turn = session.active_turn_no()
-                await session.cancel_current_turn()
-                if cancelled_turn is not None:
+                elif event_type == "audio_start":
+                    cancelled_turn = session.active_turn_no()
+                    await session.cancel_current_turn()
+                    if cancelled_turn is not None:
+                        await outbox.send_json({
+                            "type": "turn_cancelled",
+                            "id": envelope.id,
+                            "ts": int(time.time() * 1000),
+                            "turn_no": cancelled_turn,
+                            "payload": {"turn_no": cancelled_turn},
+                        })
+                    audio_buffer.clear()
+                    is_recording = True
+                    audio_seq_reported_error = False
+
+                elif event_type == "audio_end":
+                    if is_recording:
+                        # Convert PCM frames to WAV. An empty buffer is still a turn
+                        # (silence); skipping it made push-to-talk look dead.
+                        import wave
+                        import io
+
+                        pcm_data = b"".join(audio_buffer)
+                        wav_io = io.BytesIO()
+                        with wave.open(wav_io, "wb") as wav:
+                            wav.setnchannels(1)
+                            wav.setsampwidth(2)  # 16-bit
+                            wav.setframerate(16000)
+                            wav.writeframes(pcm_data)
+
+                        wav_bytes = wav_io.getvalue()
+                        await session.start_turn(AudioInput(wav=wav_bytes))
+
+                    audio_buffer.clear()
+                    is_recording = False
+
+                elif event_type == "audio_cancel":
+                    audio_buffer.clear()
+                    is_recording = False
+
+                elif event_type == "barge_in":
+                    await session.cancel_current_turn()
                     await outbox.send_json({
                         "type": "turn_cancelled",
                         "id": envelope.id,
                         "ts": int(time.time() * 1000),
-                        "turn_no": cancelled_turn,
-                        "payload": {"turn_no": cancelled_turn},
+                        "turn_no": payload.turn_no,
+                        "payload": {"turn_no": payload.turn_no},
                     })
-                audio_buffer.clear()
-                is_recording = True
-                audio_seq_reported_error = False
 
-            elif event_type == "audio_end":
-                if is_recording:
-                    # Convert PCM frames to WAV. An empty buffer is still a turn
-                    # (silence); skipping it made push-to-talk look dead.
-                    import wave
-                    import io
+                elif event_type == "action_confirm":
+                    # Cancel current turn
+                    await session.cancel_current_turn()
 
-                    pcm_data = b"".join(audio_buffer)
-                    wav_io = io.BytesIO()
-                    with wave.open(wav_io, "wb") as wav:
-                        wav.setnchannels(1)
-                        wav.setsampwidth(2)  # 16-bit
-                        wav.setframerate(16000)
-                        wav.writeframes(pcm_data)
+                    # Confirm action
+                    deps = get_deps()
+                    try:
+                        result = await deps.action_service.confirm(
+                            session_id=session.state.session_id,
+                            action_id=payload.action_id,
+                        )
 
-                    wav_bytes = wav_io.getvalue()
-                    await session.start_turn(AudioInput(wav=wav_bytes))
+                        # Update session pending
+                        session.state.pending = None
 
-                audio_buffer.clear()
-                is_recording = False
+                        # Emit action_result
+                        await outbox.send_json({
+                            "type": "action_result",
+                            "id": envelope.id,
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "action_id": payload.action_id,
+                                "ok": True,
+                                "result": result,
+                            },
+                        })
 
-            elif event_type == "audio_cancel":
-                audio_buffer.clear()
-                is_recording = False
+                        # Update state
+                        await outbox.send_json({
+                            "type": "state",
+                            "id": f"state_{time.time_ns()}",
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "phase": "idle",
+                                "lang_mode": session.state.lang_mode,
+                                "reply_lang": None,
+                                "patient": session.state.patient.model_dump() if session.state.patient else None,
+                                "pending": None,
+                            },
+                        })
 
-            elif event_type == "barge_in":
-                await session.cancel_current_turn()
-                await outbox.send_json({
-                    "type": "turn_cancelled",
-                    "id": envelope.id,
-                    "ts": int(time.time() * 1000),
-                    "turn_no": payload.turn_no,
-                    "payload": {"turn_no": payload.turn_no},
-                })
+                        # Play result template via system turn (simplified)
+                        # Full implementation would use TurnPipeline.run_system_turn
 
-            elif event_type == "ping":
-                await outbox.send_json({
-                    "type": "pong",
-                    "id": envelope.id,
-                    "ts": int(time.time() * 1000),
-                    "turn_no": None,
-                    "payload": {},
-                })
+                    except Exception as e:
+                        logger.exception(f"Action confirm failed: {e}")
+                        await send_error("ACTION_FAILED", str(e))
 
-            # Other events (action_confirm, action_cancel, memory_delete, playback_done)
-            # are handled in T10, T12, T16
+                elif event_type == "action_cancel":
+                    # Cancel current turn
+                    await session.cancel_current_turn()
+
+                    # Cancel action
+                    deps = get_deps()
+                    try:
+                        await deps.action_service.cancel(
+                            session_id=session.state.session_id,
+                            action_id=payload.action_id,
+                        )
+
+                        # Update session pending
+                        session.state.pending = None
+
+                        # Emit action_updated
+                        await outbox.send_json({
+                            "type": "action_updated",
+                            "id": envelope.id,
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "action_id": payload.action_id,
+                                "status": "cancelled",
+                            },
+                        })
+
+                        # Update state
+                        await outbox.send_json({
+                            "type": "state",
+                            "id": f"state_{time.time_ns()}",
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "phase": "idle",
+                                "lang_mode": session.state.lang_mode,
+                                "reply_lang": None,
+                                "patient": session.state.patient.model_dump() if session.state.patient else None,
+                                "pending": None,
+                            },
+                        })
+
+                    except Exception as e:
+                        logger.exception(f"Action cancel failed: {e}")
+                        await send_error("ACTION_FAILED", str(e))
+
+                elif event_type == "memory_delete":
+                    # Direct delete from the MemoryPanel. item_id uses the same
+                    # scheme as the forget action (domain/actions.py):
+                    # "all" | "profile:<field>" | "family:<member_id>" | "soft:<id>"
+                    if not session.state.patient_id:
+                        await send_error(ErrorCode.IDENTITY_REQUIRED, "Must be identified to delete memory")
+                        continue
+
+                    deps = get_deps()
+                    patient_id = session.state.patient_id
+                    repo = deps.profile_store.repo
+                    try:
+                        item_id = payload.item_id
+                        if item_id == "all":
+                            for mem in await deps.soft_memory.list(patient_id):
+                                await deps.soft_memory.delete(patient_id, mem.item_id)
+                            await repo.execute("DELETE FROM patients WHERE patient_id = ?", (patient_id,))
+                            session.state.patient_id = None
+                            session.state.patient = None
+                        elif item_id.startswith("family:"):
+                            member_id = item_id.split(":", 1)[1]
+                            await repo.execute(
+                                "DELETE FROM family_members WHERE member_id = ? AND patient_id = ?",
+                                (member_id, patient_id),
+                            )
+                        elif item_id.startswith("profile:"):
+                            # Whitelisted profile fields only (same as actions.py).
+                            column = {
+                                "name": "name_zh",
+                                "preferred_call": "preferred_call",
+                                "spelling_note": "spelling_note",
+                            }.get(item_id.split(":", 1)[1])
+                            if column:
+                                await repo.execute(
+                                    f"UPDATE patients SET {column} = NULL, updated_at = ? WHERE patient_id = ?",
+                                    (datetime.now().isoformat(), patient_id),
+                                )
+                        elif item_id.startswith("soft:"):
+                            await deps.soft_memory.delete(patient_id, item_id.split(":", 1)[1])
+                        else:
+                            await send_error(ErrorCode.BAD_EVENT, f"Unknown item_id: {item_id}")
+                            continue
+
+                        # Emit memory_updated with refreshed lists
+                        if session.state.patient_id:
+                            memories = await deps.soft_memory.list(session.state.patient_id)
+                            patient = await deps.profile_store.get_context(session.state.patient_id)
+                        else:
+                            memories = []
+                            patient = None
+
+                        await outbox.send_json({
+                            "type": "memory_updated",
+                            "id": envelope.id,
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "items": [m.model_dump() for m in memories],
+                                "profile": patient.model_dump() if patient else None,
+                            },
+                        })
+
+                    except Exception as e:
+                        logger.exception(f"Memory delete failed: {e}")
+                        await send_error("MEMORY_DELETE_FAILED", str(e))
+
+                elif event_type == "playback_done":
+                    # Client playback metrics (§13.6); wiring them into the
+                    # trace comes with the trace-panel card.
+                    logger.debug(
+                        f"Playback done: turn={payload.turn_no}, "
+                        f"first_audio_ms={payload.first_audio_ms}, "
+                        f"interrupted={payload.interrupted}"
+                    )
+
+                elif event_type == "ping":
+                    await outbox.send_json({
+                        "type": "pong",
+                        "id": envelope.id,
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {},
+                    })
+
+            except Exception:
+                logger.exception(f"Error handling {event_type}")
+                await send_error(ErrorCode.INTERNAL, f"Failed to handle {event_type}")
 
     except WebSocketDisconnect:
         logger.info("WebSocket disconnected")

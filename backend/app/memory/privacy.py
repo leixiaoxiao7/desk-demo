@@ -81,3 +81,33 @@ def filter(text: str) -> str:
         filtered_sentences.append(sentence)
 
     return "。".join(filtered_sentences) if filtered_sentences else ""
+
+
+def redact_pii(text: str) -> str:
+    """Redact PII from text for trace storage.
+
+    Replaces:
+    - HKID patterns with [HKID]
+    - 6+ digit numbers with [number]
+    - Phone numbers (8 digits) with [phone]
+
+    Args:
+        text: Input text
+
+    Returns:
+        Redacted text
+    """
+    if not text:
+        return ""
+
+    # Redact HKID
+    text = HKID.sub("[HKID]", text)
+
+    # Redact phone numbers (8 consecutive digits)
+    text = re.sub(r"\b\d{8}\b", "[phone]", text)
+
+    # Redact other long numbers
+    text = LONG_DIGITS.sub("[number]", text)
+
+    return text
+

@@ -6,6 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from tests.integration.conftest import recv_json
 
 
 @pytest.mark.asyncio
@@ -83,14 +84,23 @@ async def test_session_resume_within_timeout():
             }
             ws2.send_json(text_input)
 
-            # Should get state: thinking
-            msg = ws2.receive_json()
-            assert msg["type"] == "state"
-            assert msg["payload"]["phase"] == "thinking"
+            # Collect turn events until turn_summary. The pipeline emits a
+            # second thinking state plus route/sentence events between
+            # the thinking state and the reply, and interleaves binary TTS
+            # frames, so drain with the skipping helper.
+            events = []
+            while True:
+                msg = recv_json(ws2)
+                events.append(msg)
+                if msg["type"] == "turn_summary":
+                    break
 
-            # Should get assistant_sentence
-            msg = ws2.receive_json()
-            assert msg["type"] == "assistant_sentence"
+            event_types = [e["type"] for e in events]
+            assert any(
+                e["type"] == "state" and e["payload"].get("phase") == "thinking"
+                for e in events
+            ), f"Missing thinking state in {event_types}"
+            assert "assistant_sentence" in event_types, f"Missing assistant_sentence in {event_types}"
 
 
 @pytest.mark.asyncio

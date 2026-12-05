@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.protocol.events import Lang, LangMode
+from app.runtime.history import History
 from app.runtime.outbox import Outbox
 from app.runtime.turn import AudioInput, TextInput, TurnPipeline
 
@@ -38,12 +39,11 @@ class SessionState:
     session_id: str
     lang_mode: LangMode = "auto"
     patient_id: str | None = None
+    patient: Any = None  # PatientContext cached
     last_user_lang: Lang | None = None
     last_skill: str | None = None
-
-    # For session resume
-    offered_slots: list[dict[str, Any]] = field(default_factory=list)
-    history: list[dict[str, Any]] = field(default_factory=list)  # Placeholder
+    pending: Any = None  # ActionView if any
+    offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
 
 
 class SessionRuntime:
@@ -55,12 +55,14 @@ class SessionRuntime:
     - Background tasks
     """
 
-    def __init__(self, state: SessionState, outbox: Outbox):
+    def __init__(self, state: SessionState, outbox: Outbox, deps=None, history=None):
         """Initialize session runtime.
 
         Args:
             state: Session state.
             outbox: Outbox for sending messages.
+            deps: Dependencies (optional, will call get_deps if not provided).
+            history: History (optional, creates new if not provided).
         """
         self.state = state
         self.outbox = outbox
@@ -68,8 +70,17 @@ class SessionRuntime:
         self._background: set[asyncio.Task] = set()
         self._closing = False
 
-        # Create turn pipeline with emit function
-        self.pipeline = TurnPipeline(self.state, self._emit)
+        # Get deps
+        if deps is None:
+            from app.deps import get_deps
+            deps = get_deps()
+
+        # Create history
+        if history is None:
+            history = History()
+
+        # Create turn pipeline with emit function, outbox, and spawn_background
+        self.pipeline = TurnPipeline(self.state, self._emit, deps, history, outbox, self.spawn_background)
 
     async def _emit(self, event_type: str, payload: dict) -> None:
         """Emit an event through the outbox.
@@ -134,6 +145,11 @@ class SessionRuntime:
                 await self._current_turn
             except asyncio.CancelledError:
                 pass
+            except BaseExceptionGroup as eg:
+                # TaskGroup wraps the turn's CancelledError in a group.
+                others = [e for e in eg.exceptions if not isinstance(e, asyncio.CancelledError)]
+                if others:
+                    logger.error(f"Error awaiting cancelled turn: {others}")
             except Exception as e:
                 logger.error(f"Error awaiting cancelled turn: {e}")
 

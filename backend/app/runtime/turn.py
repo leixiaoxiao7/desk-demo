@@ -1,23 +1,79 @@
-"""Turn pipeline - placeholder implementation for T05.
+"""Turn pipeline per §12.3 — full implementation for T16.
 
-This is a minimal echo implementation. Full implementation in T16.
+ASR → guard → agent graph → TTS, with TaskGroup, exception handling,
+memory write, and trace finalization.
 """
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 import uuid
-from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+
+from app import clock
+from app.agent.state import GraphState
+from app.memory.privacy import filter as filter_for_memory, redact_pii
+from app.observability.trace import Span, Trace
+from app.protocol.errors import DomainError, ProviderError
+from app.voice.asr_lang import choose_asr_lang
+from app.voice.hints import build_hints
+from app.voice.language import decide_langs, is_short
+from app.voice.normalize import normalize_transcript
+from app.voice.speech import SpeechOutput
 
 if TYPE_CHECKING:
     from app.runtime.session import SessionState
 
 logger = logging.getLogger(__name__)
 
-# Stand-in for LLM/ASR latency. Integration tests set this > 0 so barge-in can cancel
-# before assistant_sentence (see tests/integration/test_barge_in_cancels.py).
-PLACEHOLDER_DELAY_S = 0.0
+
+class _NoVocabClinic:
+    """Fallback when clinic.json cannot be loaded: no static hints."""
+
+    def vocab(self) -> list[str]:
+        return []
+
+
+class _SpeechOutbox:
+    """Adapter: SpeechOutput expects deps.outbox.{emit,emit_state,emit_error,send_bytes}.
+
+    Routes JSON events through the runtime emit fn and binary frames through
+    the session Outbox so ordering is preserved.
+    """
+
+    def __init__(self, emit_fn, send_bytes_fn, state_builder):
+        self._emit_fn = emit_fn
+        self._send_bytes_fn = send_bytes_fn
+        self._state_builder = state_builder
+
+    async def emit(self, event_type: str, payload: dict, turn_no: int | None = None) -> None:
+        await self._emit_fn(event_type, payload)
+
+    async def emit_state(self, phase: str) -> None:
+        await self._emit_fn("state", self._state_builder(phase))
+
+    async def emit_error(self, code: str, message: str, extra: dict | None = None) -> None:
+        payload = {"code": code, "message": message, "retryable": False}
+        if extra:
+            payload.update(extra)
+        await self._emit_fn("error", payload)
+
+    async def send_bytes(self, frame: bytes) -> None:
+        await self._send_bytes_fn(frame)
+
+
+class _SpeechDeps:
+    """Expose base deps plus the outbox adapter for SpeechOutput."""
+
+    def __init__(self, base_deps, outbox: _SpeechOutbox):
+        self._base = base_deps
+        self.outbox = outbox
+
+    def __getattr__(self, name):
+        return getattr(self._base, name)
 
 
 @dataclass
@@ -36,102 +92,462 @@ class AudioInput:
     is_audio: bool = True
 
 
-class TurnPipeline:
-    """Placeholder turn pipeline that echoes user text.
+@dataclass
+class TurnContext:
+    """Context for one turn execution."""
 
-    Full implementation in T16 will include:
-    - ASR, normalization, language detection
+    turn_id: str
+    turn_no: int
+    session: "SessionState"
+    user_text: str = ""
+    user_lang: str = "en"
+    reply_lang: str = "en"
+    now: datetime = field(default_factory=lambda: clock.now())
+
+    # Event emitter: async (event_type, payload) -> None, set by the pipeline
+    emit_fn: Any = None
+
+    # Speech output
+    speech: "SpeechOutput | None" = None
+
+    # Tracking
+    assistant_visible: str = ""  # Concatenated visible text for history
+    issued_labels: dict[str, tuple[str, str]] = field(default_factory=dict)  # label -> (kind, item_id)
+    safety_hit: bool = False
+    cancelled: bool = False
+    memory_write_eligible: bool = False
+
+    # Trace
+    trace: Trace = field(default_factory=lambda: Trace(
+        turn_id="",
+        session_id="",
+        turn_no=0,
+        input_mode="text",
+    ))
+
+    # Final state
+    final_state: dict | None = None
+
+    async def emit(self, event_type: str, payload: dict) -> None:
+        """Emit event through the runtime's emit function (envelope built there)."""
+        if self.emit_fn is None:
+            raise RuntimeError("TurnContext.emit_fn not wired by pipeline")
+        await self.emit_fn(event_type, payload)
+
+
+@dataclass
+class Dependencies:
+    """Dependencies for turn execution."""
+
+    settings: Any
+    llm: Any
+    asr: Any
+    tts: Any
+    embedder: Any
+    profile_store: Any
+    soft_memory: Any
+    action_service: Any
+    router: Any
+    skill_registry: Any
+    tool_registry: Any
+    knowledge_index: Any
+    clinic_data: dict
+    guard: Any
+
+
+class TurnPipeline:
+    """Full turn pipeline per §12.3.
+
+    Replaces T05 placeholder with:
+    - ASR with retry
+    - Language detection
     - Safety guard
-    - LangGraph agent execution
-    - SpeechOutput with TTS
+    - Agent graph execution
+    - SpeechOutput with TTS worker in TaskGroup
     - History commit
     - Background memory write
+    - Trace finalization
     """
 
-    def __init__(self, session_state: SessionState, emit_fn):
-        """Initialize the turn pipeline.
+    def __init__(self, session_state: "SessionState", emit_fn, deps: Dependencies, history, outbox=None, spawn_background_fn=None):
+        """Initialize turn pipeline.
 
         Args:
-            session_state: Current session state.
-            emit_fn: Async function to emit events: emit_fn(event_type, payload).
+            session_state: Current session state
+            emit_fn: Async function to emit events
+            deps: Dependencies (providers, services, etc.)
+            history: History manager
+            outbox: Session Outbox (for binary TTS frames)
+            spawn_background_fn: Optional function to spawn background tasks
         """
         self.session = session_state
         self.emit = emit_fn
+        self.deps = deps
+        self.history = history
+        self.outbox = outbox
         self.turn_no = 0
+        self._clinic: Any = None
+        self._spawn_background_fn = spawn_background_fn or self._spawn_background
+
+    def _get_clinic(self):
+        """Load the Clinic domain object once (deps.clinic_data is a raw dict)."""
+        if self._clinic is None:
+            try:
+                from app.domain.clinic import load_clinic
+                self._clinic = load_clinic()
+            except Exception:
+                logger.warning("load_clinic failed; ASR hints will be empty")
+                self._clinic = _NoVocabClinic()
+        return self._clinic
+
+    @staticmethod
+    def _spawn_background(coro) -> None:
+        """Fire-and-forget background task; log failures instead of raising."""
+        task = asyncio.create_task(coro)
+
+        def _log(t: asyncio.Task) -> None:
+            if not t.cancelled() and t.exception() is not None:
+                logger.error("Background task failed", exc_info=t.exception())
+
+        task.add_done_callback(_log)
+
+    async def _send_bytes(self, frame: bytes) -> None:
+        """Send a binary frame via the session outbox (no-op without one)."""
+        if self.outbox is None:
+            logger.warning("No outbox attached; dropping binary frame")
+            return
+        await self.outbox.send_bytes(frame)
 
     async def run(self, inp: TextInput | AudioInput) -> None:
-        """Run one turn - placeholder that echoes user text.
+        """Run one turn through full pipeline per §12.3.
 
         Args:
-            inp: User input (text or audio).
+            inp: User input (text or audio)
         """
         self.turn_no += 1
         turn_id = f"turn_{uuid.uuid4().hex[:12]}"
 
+        # Create turn context
+        turn = TurnContext(
+            turn_id=turn_id,
+            turn_no=self.turn_no,
+            session=self.session,
+            now=clock.now(),
+            emit_fn=self.emit,
+        )
+
+        # Initialize trace
+        turn.trace = Trace(
+            turn_id=turn_id,
+            session_id=self.session.session_id,
+            turn_no=self.turn_no,
+            input_mode="audio" if inp.is_audio else "text",
+        )
+
+        pipeline_start_ms = int(time.time() * 1000)
+        asr_reported = None
+
         try:
-            # Update state to thinking
-            await self.emit("state", {
-                "phase": "thinking",
-                "lang_mode": self.session.lang_mode,
-                "reply_lang": "en",
-                "patient": None,
-                "pending": None,
-            })
+            async with asyncio.TaskGroup() as tg:
+                # Determine fallback reply language
+                fallback_lang = (
+                    self.session.lang_mode
+                    if self.session.lang_mode != "auto"
+                    else self.session.last_user_lang
+                    or (self.session.patient.lang_pref if self.session.patient else None)
+                    or "yue"
+                )
 
-            if PLACEHOLDER_DELAY_S > 0:
-                await asyncio.sleep(PLACEHOLDER_DELAY_S)
+                # Initialize SpeechOutput (deps wrapped with outbox adapter)
+                speech_deps = _SpeechDeps(
+                    self.deps,
+                    _SpeechOutbox(self.emit, self._send_bytes, self._build_state),
+                )
+                speech = SpeechOutput(turn, speech_deps, fallback_lang)
+                turn.speech = speech
 
-            # For audio, would do ASR here (T16)
-            if isinstance(inp, AudioInput):
-                # Placeholder: just say we got audio
-                user_text = "[Audio received - ASR not implemented yet]"
-                await self.emit("transcript_final", {"text": user_text, "lang": "en"})
-            else:
-                user_text = inp.text
+                # Start TTS worker in TaskGroup
+                tg.create_task(speech.worker())
 
-            # Echo the user's text as assistant response
-            assistant_text = f"You said: {user_text}"
+                # Phase 1: ASR (if audio)
+                if inp.is_audio:
+                    await self.emit("state", self._build_state("transcribing"))
 
-            await self.emit("assistant_sentence", {
-                "index": 0,
-                "display_text": assistant_text,
-                "lang": "en",
-                "source_labels": [],
-            })
+                    asr_start = int(time.time() * 1000)
 
-            # Send turn summary
-            await self.emit("turn_summary", {
-                "summary": {
-                    "turn_no": self.turn_no,
-                    "turn_id": turn_id,
-                    "skill": None,
-                    "route_method": None,
-                    "metrics": {},
-                    "tokens": {},
-                    "cost_usd_est": None,
-                    "flags": [],
-                    "error_code": None,
-                }
-            })
+                    # Build ASR hints
+                    hints = build_hints(
+                        self._get_clinic(),
+                        self.session.patient,
+                        self.deps.settings.asr_hints_limit if hasattr(self.deps.settings, 'asr_hints_limit') else 10,
+                    )
 
-            # Update state back to idle
-            await self.emit("state", {
-                "phase": "idle",
-                "lang_mode": self.session.lang_mode,
-                "reply_lang": "en",
-                "patient": None,
-                "pending": None,
-            })
+                    # Choose ASR language spec
+                    spec = choose_asr_lang(
+                        self.session.lang_mode,
+                        self.session.patient.lang_pref if self.session.patient else None,
+                        self.session.last_user_lang,
+                        self.deps.asr.supports_auto_lang,
+                    )
 
-        except asyncio.CancelledError:
-            logger.info(f"Turn {self.turn_no} cancelled")
+                    # Transcribe with retry
+                    try:
+                        result = await asyncio.wait_for(
+                            self.deps.asr.transcribe(inp.wav, spec, hints),
+                            timeout=10.0,
+                        )
+                    except asyncio.TimeoutError:
+                        # Retry once
+                        result = await asyncio.wait_for(
+                            self.deps.asr.transcribe(inp.wav, spec, hints),
+                            timeout=10.0,
+                        )
+
+                    asr_end = int(time.time() * 1000)
+                    turn.trace.metrics["asr_ms"] = asr_end - asr_start
+                    turn.trace.hints_count = len(hints)
+                    turn.trace.hints_used = self.deps.asr.supports_hints
+
+                    text = normalize_transcript(result.text)
+
+                    # Emit transcript
+                    await turn.emit("transcript_final", {
+                        "text": result.text,
+                        "lang": result.lang,
+                    })
+
+                    # Store ASR result in trace
+                    turn.trace.lang["asr_spec"] = spec.lang
+                    turn.trace.lang["asr_reported"] = result.lang
+                    turn.trace.transcript = redact_pii(result.text)
+                    asr_reported = result.lang
+
+                    # Check low confidence
+                    if result.confidence and result.confidence < 0.7:
+                        turn.trace.flags.append("asr_low_confidence")
+
+                else:
+                    # Text input
+                    await self.emit("state", self._build_state("thinking"))
+                    text = normalize_transcript(inp.text)
+                    turn.trace.transcript = redact_pii(text)
+
+                # Check empty input
+                if not text.strip(" 。，,.!?！？"):
+                    await speech.say_template("asr_empty")
+                    await speech.finish()
+                    return
+
+                # Phase 2: Language detection
+                user_lang, reply_lang, conflict = decide_langs(
+                    self.session.lang_mode,
+                    asr_reported,
+                    text,
+                    self.session.last_user_lang,
+                    self.session.patient.lang_pref if self.session.patient else None,
+                )
+
+                turn.user_text = text
+                turn.user_lang = user_lang
+                turn.reply_lang = reply_lang
+
+                # Update speech with final reply_lang
+                speech.set_reply_lang(reply_lang)
+
+                # Store in trace
+                turn.trace.lang["user_lang"] = user_lang
+                turn.trace.lang["reply_lang"] = reply_lang
+                if conflict:
+                    turn.trace.lang["conflict"] = conflict
+                    turn.trace.flags.append("lang_conflict")
+
+                # Update session last_user_lang
+                self.session.last_user_lang = user_lang
+
+                # Phase 3: Safety guard
+                await self.emit("state", self._build_state("thinking"))
+
+                hit = self.deps.guard.check(text)
+                if hit:
+                    turn.safety_hit = True
+                    turn.trace.flags.append(f"safety_{hit.reason}")
+                    await speech.say_template(hit.template)
+                    await self._create_handoff(turn, hit.reason, text)
+                    await speech.finish()
+                    return
+
+                # Phase 4: Run agent graph
+                final_state = await self._run_graph(turn)
+                turn.final_state = final_state
+
+                # Phase 5: Finish speech
+                await speech.finish()
+
+        except* asyncio.CancelledError:
+            turn.cancelled = True
+            turn.trace.flags.append("cancelled")
             raise
+
+        except* (ProviderError, DomainError) as eg:
+            # Expected errors
+            await self._handle_errors(turn, eg)
+
+        finally:
+            # Commit to history
+            self.history.commit(turn)
+
+            # Schedule memory write if eligible
+            if turn.final_state and turn.memory_write_eligible:
+                patient_id = turn.final_state.get("patient")
+                if patient_id and hasattr(patient_id, "patient_id"):
+                    patient_id = patient_id.patient_id
+                    user_text = turn.user_text
+                    assistant_visible = turn.assistant_visible
+
+                    # Filter for privacy
+                    filtered_user = filter_for_memory(user_text)
+                    filtered_assistant = filter_for_memory(assistant_visible)
+
+                    # Spawn background write
+                    self._spawn_background_fn(
+                        self._write_memory(patient_id, filtered_user, filtered_assistant, turn)
+                    )
+
+            # Finish trace
+            await self._finish_trace(turn, pipeline_start_ms)
+
+            # Return to idle
+            await self.emit("state", self._build_state("idle"))
+
+    async def _run_graph(self, turn: TurnContext) -> dict:
+        """Run agent graph (LangGraph or backup executor)."""
+        from app.agent.state import GraphState
+
+        # Build initial state
+        initial: GraphState = {
+            "user_text": turn.user_text,
+            "user_lang": turn.user_lang,
+            "reply_lang": turn.reply_lang,
+            "asr_low_confidence": "asr_low_confidence" in turn.trace.flags,
+        }
+
+        # Build config
+        config = {
+            "configurable": {
+                "turn": turn,
+                "deps": self.deps,
+                "history": self.history,
+            },
+            "recursion_limit": 12,
+        }
+
+        # Choose executor
+        if self.deps.settings.use_langgraph:
+            # Use LangGraph
+            from app.agent.graph import build_graph
+
+            graph = build_graph()
+            if graph:
+                final = await graph.ainvoke(initial, config=config)
+            else:
+                # LangGraph not available, fall back
+                logger.warning("LangGraph not available, using backup executor")
+                from app.agent.runner import run_without_langgraph
+
+                final = await run_without_langgraph(initial, config)
+        else:
+            # Use backup executor
+            from app.agent.runner import run_without_langgraph
+
+            final = await run_without_langgraph(initial, config)
+
+        return final
+
+    async def _handle_errors(self, turn: TurnContext, eg: BaseExceptionGroup):
+        """Handle expected errors (ProviderError, DomainError)."""
+        # Log first exception
+        first_exc = eg.exceptions[0]
+        logger.error(f"Turn error: {first_exc}")
+
+        # Try to emit error template through speech
+        if turn.speech:
+            try:
+                await turn.speech.say_template("error_generic")
+            except Exception:
+                # Speech worker might have died, emit JSON error directly
+                await turn.emit("error", {
+                    "code": "INTERNAL",
+                    "message": str(first_exc),
+                    "retryable": False,
+                    "turn_no": turn.turn_no,
+                })
+
+        # Record in trace
+        if isinstance(first_exc, ProviderError):
+            turn.trace.error_code = first_exc.code
+        elif isinstance(first_exc, DomainError):
+            turn.trace.error_code = first_exc.code
+        else:
+            turn.trace.error_code = "INTERNAL"
+
+    async def _create_handoff(self, turn: TurnContext, reason: str, text: str):
+        """Create handoff record for safety hits."""
+        from app.agent.graph import create_handoff
+
+        await create_handoff(turn, self.deps, reason=reason, history=self.history)
+
+    async def _write_memory(self, patient_id: str, user_text: str, assistant_text: str, turn: TurnContext):
+        """Background memory write."""
+        try:
+            turn.trace.memory["write_scheduled"] = True
+
+            await self.deps.soft_memory.add_turn(patient_id, user_text, assistant_text)
+
+            turn.trace.memory["write_result"] = "ok"
         except Exception as e:
-            logger.exception(f"Turn {self.turn_no} error: {e}")
-            # Send error event
-            await self.emit("error", {
-                "code": "INTERNAL",
-                "message": str(e),
-                "retryable": False,
-                "turn_no": self.turn_no,
-            })
+            logger.exception("Memory write failed")
+            turn.trace.memory["write_result"] = "failed"
+            turn.trace.flags.append("memory_write_failed")
+
+    async def _finish_trace(self, turn: TurnContext, pipeline_start_ms: int):
+        """Finalize trace and emit turn_summary."""
+        pipeline_end_ms = int(time.time() * 1000)
+        turn.trace.metrics["total_ms"] = pipeline_end_ms - pipeline_start_ms
+
+        # Emit turn_summary
+        await turn.emit("turn_summary", {
+            "summary": {
+                "turn_no": turn.turn_no,
+                "turn_id": turn.turn_id,
+                "skill": turn.final_state.get("skill") if turn.final_state else None,
+                "route_method": turn.final_state.get("route_method") if turn.final_state else None,
+                "metrics": turn.trace.metrics,
+                "tokens": turn.trace.tokens,
+                "cost_usd_est": self._estimate_cost(turn.trace.tokens),
+                "flags": turn.trace.flags,
+                "error_code": turn.trace.error_code,
+            }
+        })
+
+        # Spawn background DB write (simplified: just log it)
+        self._spawn_background_fn(self._write_trace_db(turn.trace))
+
+    async def _write_trace_db(self, trace: Trace):
+        """Write trace to database (background)."""
+        # Simplified: just log
+        logger.debug(f"Trace persisted: {trace.turn_id}")
+
+    def _estimate_cost(self, tokens: dict) -> float | None:
+        """Estimate cost from tokens."""
+        # Placeholder: would use pricing config
+        return None
+
+    def _build_state(self, phase: str) -> dict:
+        """Build state event payload."""
+        return {
+            "phase": phase,
+            "lang_mode": self.session.lang_mode,
+            "reply_lang": self.session.last_user_lang or "yue",
+            "patient": self.session.patient.model_dump() if self.session.patient else None,
+            "pending": self.session.pending,
+        }

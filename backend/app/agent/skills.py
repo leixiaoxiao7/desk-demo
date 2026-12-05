@@ -155,3 +155,52 @@ def compute_skills_hash(skills_dir: Path) -> str:
         md5.update(md_file.read_bytes())
 
     return md5.hexdigest()
+
+
+class SkillRegistry:
+    """Registry of loaded skills."""
+
+    def __init__(self, skills: dict[str, SkillSpec]):
+        """Initialize registry with loaded skills.
+
+        Args:
+            skills: Dict mapping skill name to SkillSpec
+        """
+        self._skills = skills
+
+    def get(self, name: str) -> SkillSpec:
+        """Get skill by name.
+
+        Args:
+            name: Skill name
+
+        Returns:
+            SkillSpec
+
+        Raises:
+            KeyError: If skill not found
+        """
+        return self._skills[name]
+
+    def all(self) -> dict[str, SkillSpec]:
+        """Get all skills.
+
+        Returns:
+            Dict mapping skill name to SkillSpec
+        """
+        return self._skills
+
+    @classmethod
+    def load_from_dir(cls, skills_dir: Path, tool_registry: set[str] | None = None) -> "SkillRegistry":
+        """Load skills from directory.
+
+        Args:
+            skills_dir: Directory containing skill .md files
+            tool_registry: Set of valid tool names (if None, skip tool validation)
+
+        Returns:
+            SkillRegistry
+        """
+        skills = load_skills(skills_dir, tool_registry)
+        return cls(skills)
+
