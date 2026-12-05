@@ -2,6 +2,7 @@
   <div id="app">
     <DeskView v-if="currentView === 'desk'" />
     <StaffView v-else-if="currentView === 'staff'" />
+    <EvalView v-else-if="currentView === 'eval'" />
   </div>
 </template>
 
@@ -9,6 +10,7 @@
 import { ref, onMounted, onUnmounted } from "vue";
 import DeskView from "./views/DeskView.vue";
 import StaffView from "./views/StaffView.vue";
+import EvalView from "./views/EvalView.vue";
 
 const currentView = ref("desk");
 
@@ -16,6 +18,8 @@ function updateView() {
   const hash = window.location.hash.slice(1); // Remove #
   if (hash === "/staff") {
     currentView.value = "staff";
+  } else if (hash === "/eval") {
+    currentView.value = "eval";
   } else {
     currentView.value = "desk";
   }
