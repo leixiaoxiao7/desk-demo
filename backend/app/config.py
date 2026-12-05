@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # Static files
     serve_frontend: bool = Field(default=True, alias="SERVE_FRONTEND")
 
+    # Database path
+    db_path: str = Field(default="data/app.sqlite", alias="DB_PATH")
+
 
 # Singleton instance
 settings = Settings()
