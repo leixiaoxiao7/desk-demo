@@ -1,0 +1,11 @@
+{
+  "type": "action_confirm",
+  "id": "test-action-confirm-001",
+  "ts": 1765000004000,
+  "turn_no": null,
+  "payload": {
+    "action_id": "act_12345678",
+    "version": 1,
+    "payload_hash": "abc123def456"
+  }
+}

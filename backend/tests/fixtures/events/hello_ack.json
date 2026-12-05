@@ -1,0 +1,18 @@
+{
+  "type": "hello_ack",
+  "id": "test-hello-ack-001",
+  "ts": 1765000005000,
+  "turn_no": null,
+  "payload": {
+    "session_id": "test-session-abc123",
+    "restored": false,
+    "server_version": "2.1.0",
+    "providers": {
+      "asr": "mock",
+      "llm": "mock",
+      "tts": "mock",
+      "memory": "mock"
+    },
+    "langgraph": true
+  }
+}

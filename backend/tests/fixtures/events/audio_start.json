@@ -1,0 +1,10 @@
+{
+  "type": "audio_start",
+  "id": "test-audio-start-001",
+  "ts": 1765000002000,
+  "turn_no": null,
+  "payload": {
+    "format": "pcm16",
+    "sample_rate": 16000
+  }
+}

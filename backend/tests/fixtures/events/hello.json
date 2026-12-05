@@ -1,0 +1,14 @@
+{
+  "type": "hello",
+  "id": "test-hello-001",
+  "ts": 1765000000000,
+  "turn_no": null,
+  "payload": {
+    "session_id": null,
+    "lang_mode": "auto",
+    "client": {
+      "ua": "Mozilla/5.0 (Test)",
+      "sample_rate": 48000
+    }
+  }
+}

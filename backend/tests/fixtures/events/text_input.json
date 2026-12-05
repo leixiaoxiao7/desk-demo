@@ -1,0 +1,9 @@
+{
+  "type": "text_input",
+  "id": "test-text-001",
+  "ts": 1765000001000,
+  "turn_no": null,
+  "payload": {
+    "text": "你哋星期六開唔開？"
+  }
+}

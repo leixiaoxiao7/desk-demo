@@ -1,0 +1,25 @@
+{
+  "type": "action_proposed",
+  "id": "test-action-proposed-001",
+  "ts": 1765000007000,
+  "turn_no": 1,
+  "payload": {
+    "action": {
+      "action_id": "act_booking_001",
+      "version": 1,
+      "kind": "book",
+      "status": "pending",
+      "payload_hash": "hash123abc",
+      "expires_at": "2026-12-07T09:35:00+08:00",
+      "title": "預約確認",
+      "lines": [
+        {"label": "病人", "value": "雷瀟瀟"},
+        {"label": "醫生", "value": "陳大文醫生"},
+        {"label": "分店", "value": "中環分店"},
+        {"label": "日期時間", "value": "12月9號 下晝兩點半"},
+        {"label": "服務", "value": "普通科"},
+        {"label": "聯絡電話", "value": "****5678"}
+      ]
+    }
+  }
+}

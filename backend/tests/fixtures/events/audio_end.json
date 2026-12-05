@@ -1,0 +1,7 @@
+{
+  "type": "audio_end",
+  "id": "test-audio-end-001",
+  "ts": 1765000003000,
+  "turn_no": null,
+  "payload": {}
+}

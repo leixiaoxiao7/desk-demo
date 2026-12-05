@@ -1,0 +1,12 @@
+{
+  "type": "error",
+  "id": "test-error-001",
+  "ts": 1765000008000,
+  "turn_no": 1,
+  "payload": {
+    "code": "SLOT_NOT_OFFERED",
+    "message": "The proposed time slot was not returned by find_available_slots in this session",
+    "retryable": false,
+    "turn_no": 1
+  }
+}

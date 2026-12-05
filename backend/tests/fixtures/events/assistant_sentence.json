@@ -1,0 +1,12 @@
+{
+  "type": "assistant_sentence",
+  "id": "test-assistant-sentence-001",
+  "ts": 1765000006000,
+  "turn_no": 1,
+  "payload": {
+    "index": 0,
+    "display_text": "你好，我係示範醫療集團嘅語音助手。[S1]",
+    "lang": "yue",
+    "source_labels": ["S1"]
+  }
+}
