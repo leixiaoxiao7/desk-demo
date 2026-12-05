@@ -53,7 +53,7 @@ def build_system_prompt(
 
     # Build context blocks
     branches_block = _build_branches_block(clinic.get("branches", []))
-    doctors_block = _build_doctors_block(clinic.get("doctors", []))
+    doctors_block = _build_doctors_block(clinic.get("doctors", []), clinic.get("branches", []))
     services_block = _build_services_block(clinic.get("services", []))
     profile_block = _build_profile_block(patient)
     memories_block = _build_memories_block(memories or [])
@@ -78,8 +78,10 @@ def build_system_prompt(
     now_hhmm = now.strftime("%H:%M")
 
     # Group names
-    group_name_en = clinic.get("group_name_en", "Demo Medical Group")
-    group_name_zh = clinic.get("group_name_zh", "示範醫療集團")
+    group = clinic.get("group", {}) or {}
+    group_names = group.get("name", {}) if isinstance(group.get("name"), dict) else {}
+    group_name_en = clinic.get("group_name_en") or group_names.get("en") or "Demo Medical Group"
+    group_name_zh = clinic.get("group_name_zh") or group_names.get("yue") or "示範醫療集團"
 
     # Reply language name
     reply_lang_name = LANG_NAMES.get(reply_lang, "English")
@@ -122,6 +124,17 @@ SKILL: {skill_name}
     return prompt
 
 
+def _localized_name(entry: dict[str, Any], legacy_zh_key: str = "name_zh", legacy_en_key: str = "name_en") -> tuple[str, str]:
+    """Extract (zh, en) display names from clinic.json `name: {yue, en, zh}` dicts.
+
+    Falls back to legacy flat keys for backwards compatibility.
+    """
+    names = entry.get("name") if isinstance(entry.get("name"), dict) else {}
+    name_zh = names.get("yue") or names.get("zh") or entry.get(legacy_zh_key, "")
+    name_en = names.get("en") or entry.get(legacy_en_key, "")
+    return name_zh, name_en
+
+
 def _build_branches_block(branches: list[dict[str, Any]]) -> str:
     """Build branches block.
 
@@ -132,8 +145,7 @@ def _build_branches_block(branches: list[dict[str, Any]]) -> str:
 
     parts = []
     for b in branches:
-        name_en = b.get("name_en", "")
-        name_zh = b.get("name_zh", "")
+        name_zh, name_en = _localized_name(b)
         if name_en and name_zh:
             parts.append(f"{name_en} ({name_zh})")
         elif name_en:
@@ -144,7 +156,7 @@ def _build_branches_block(branches: list[dict[str, Any]]) -> str:
     return "- " + ", ".join(parts)
 
 
-def _build_doctors_block(doctors: list[dict[str, Any]]) -> str:
+def _build_doctors_block(doctors: list[dict[str, Any]], branches: list[dict[str, Any]] | None = None) -> str:
     """Build doctors block per §7.8.
 
     Format per line:
@@ -153,12 +165,18 @@ def _build_doctors_block(doctors: list[dict[str, Any]]) -> str:
     if not doctors:
         return "(no doctors configured)"
 
+    # Map branch id → display name
+    branch_names = {}
+    for b in branches or []:
+        b_zh, b_en = _localized_name(b)
+        branch_names[b.get("id", "")] = b_zh or b_en
+
     lines = []
     for doc in doctors:
-        doctor_id = doc.get("doctor_id", "")
-        name_zh = doc.get("name_zh", "")
-        name_en = doc.get("name_en", "")
-        branch = doc.get("branch_name", "")
+        doctor_id = doc.get("doctor_id") or doc.get("id", "")
+        name_zh, name_en = _localized_name(doc)
+        branch_id = doc.get("branch_name") or doc.get("branch", "")
+        branch = branch_names.get(branch_id, branch_id)
         specialty = doc.get("specialty", "")
         languages = ", ".join(doc.get("languages", []))
         services = ", ".join(doc.get("services", []))
@@ -182,9 +200,8 @@ def _build_services_block(services: list[dict[str, Any]]) -> str:
 
     lines = []
     for svc in services:
-        service_id = svc.get("service_id", "")
-        name_en = svc.get("name_en", "")
-        name_zh = svc.get("name_zh", "")
+        service_id = svc.get("service_id") or svc.get("id", "")
+        name_zh, name_en = _localized_name(svc)
         name_part = f"{name_en} ({name_zh})" if name_zh else name_en
         lines.append(f"- {service_id}: {name_part}")
 

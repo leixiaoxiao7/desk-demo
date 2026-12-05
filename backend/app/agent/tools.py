@@ -168,6 +168,21 @@ TOOL_ARGS_MAP = {
 TOOL_REGISTRY = set(TOOL_ARGS_MAP.keys())
 
 
+# Lazily loaded Clinic domain object (schedule math needs the typed model,
+# not the raw clinic.json dict)
+_clinic_obj = None
+
+
+def _get_clinic():
+    """Load and cache the Clinic domain object."""
+    global _clinic_obj
+    if _clinic_obj is None:
+        from app.domain.clinic import load_clinic
+
+        _clinic_obj = load_clinic()
+    return _clinic_obj
+
+
 # ====================
 # Terminal Decision (§7.7)
 # ====================
@@ -453,10 +468,9 @@ class ToolRegistry:
 
         # Get dependencies
         clinic_data = getattr(deps, "clinic_data", None)
-        schedule_service = getattr(deps, "schedule_service", None)
         repo = getattr(deps, "repo", None)
 
-        if not clinic_data or not schedule_service or not repo:
+        if not clinic_data or not repo:
             return {"tool": "find_available_slots", "slots": []}
 
         # Parse args
@@ -523,7 +537,7 @@ class ToolRegistry:
         now_dt = now()
 
         slots = find_available(
-            clinic=getattr(schedule_service, "clinic", clinic_data),
+            clinic=_get_clinic(),
             repo=SlotChecker(),
             now=now_dt,
             doctor_ids=[doctor_id] if doctor_id else None,
@@ -869,10 +883,10 @@ class ToolRegistry:
         clinic_data = getattr(deps, "clinic_data", {})
         cancel_cutoff_minutes = clinic_data.get("group", {}).get("cancel_cutoff_minutes", 120)
 
-        from app.clock import now
+        from app.clock import now, TIMEZONE
         now_dt = now()
         start_str = appointment.get("start", "")
-        start_dt = datetime.fromisoformat(start_str)
+        start_dt = datetime.fromisoformat(start_str).replace(tzinfo=TIMEZONE)
 
         time_until_start = start_dt - now_dt
         if time_until_start < timedelta(minutes=cancel_cutoff_minutes):
@@ -1096,10 +1110,17 @@ class ToolRegistry:
                         item_text = fact_text
                         break
         elif kind in ("soft", "memory"):
-            # Fetch from soft_memory
+            # Fetch from soft_memory (protocol has list/delete, no get)
             soft_memory = getattr(deps, "soft_memory", None)
             if soft_memory:
-                memory_item = await soft_memory.get(turn.session.patient_id, item_id)
+                memory_item = None
+                if hasattr(soft_memory, "get"):
+                    memory_item = await soft_memory.get(turn.session.patient_id, item_id)
+                else:
+                    for m in await soft_memory.list(turn.session.patient_id):
+                        if m.id == item_id:
+                            memory_item = m
+                            break
                 if memory_item:
                     item_text = memory_item.text
 

@@ -18,6 +18,22 @@ router = APIRouter()
 _traces: dict[str, Trace] = {}
 
 
+def _clinic_display_name(entry: dict[str, Any], fallback: str) -> str:
+    """Display name from clinic.json `name: {yue, en, zh}`.
+
+    Legacy flat `name_zh` / `name_en` keys are accepted if present.
+    """
+    names = entry.get("name") if isinstance(entry.get("name"), dict) else {}
+    return (
+        names.get("yue")
+        or names.get("zh")
+        or names.get("en")
+        or entry.get("name_zh")
+        or entry.get("name_en")
+        or fallback
+    )
+
+
 @router.get("/api/traces")
 async def list_traces(limit: int = 50) -> dict[str, Any]:
     """List recent traces.
@@ -192,18 +208,18 @@ async def get_staff_overview() -> dict[str, Any]:
     # Build appointments_today with doctor/service names and phone_last4
     appointments_today = []
     for appt in appts_raw:
-        # Find doctor name
-        doctor_name = appt["doctor_id"]  # fallback
+        # Find doctor name (clinic.json stores name.{yue,en,zh}, not name_zh)
+        doctor_name = appt["doctor_id"]
         for doc in deps.clinic_data.get("doctors", []):
             if doc.get("id") == appt["doctor_id"]:
-                doctor_name = doc.get("name_zh") or doc.get("name_en") or appt["doctor_id"]
+                doctor_name = _clinic_display_name(doc, appt["doctor_id"])
                 break
 
         # Find service name
-        service_name = appt["service_id"]  # fallback
+        service_name = appt["service_id"]
         for svc in deps.clinic_data.get("services", []):
             if svc.get("id") == appt["service_id"]:
-                service_name = svc.get("name_zh") or svc.get("name_en") or appt["service_id"]
+                service_name = _clinic_display_name(svc, appt["service_id"])
                 break
 
         # Extract last 4 digits of phone

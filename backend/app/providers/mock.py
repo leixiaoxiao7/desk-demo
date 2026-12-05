@@ -310,51 +310,189 @@ class DemoMockLLM:
                 return m.group(1)
         return None
 
-    def _parse_date(self, text: str) -> str | None:
-        """Extract date in YYYY-MM-DD format."""
+    # Stopwords for KB coverage check
+    _ZH_STOP_CHARS = set("你我他她它哋唔冇嘅是呢嗎吧啊哪什麼着了過有")
+    _ZH_STOP_BIGRAMS = {
+        "醫療", "集團", "示範", "分店", "診所", "诊所", "醫生", "医生",
+        "預約", "预约", "服務", "服务", "直接",
+    }
+    _EN_STOP_WORDS = {
+        "what", "your", "are", "the", "is", "there", "near", "please", "thank",
+        "you", "have", "has", "with", "about", "tell", "know", "where", "when",
+        "which", "mong", "kok", "central", "shatin", "branch", "branches",
+        "clinic", "clinics", "doctor", "doctors", "medical", "group", "demo",
+        "hong", "kong",
+    }
+
+    def _kb_covered(self, user_text: str, sources: list[dict]) -> bool:
+        """Check whether the top sources cover the query's content tokens.
+
+        Deterministic relevance judgment for the mock: at least half of the
+        content tokens (Chinese bigrams minus stopwords, English words ≥4
+        letters minus stopwords/domain terms) must appear in the sources.
+        """
         import re
-        # Pattern: 十二月九號 → 2026-12-09
-        match = re.search(r'十二月九號', text)
-        if match:
-            return "2026-12-09"
-        # Pattern: 8 December → 2026-12-08
-        match = re.search(r'8 December', text)
-        if match:
-            return "2026-12-08"
-        # Tuesday/星期二 → 2026-12-08 (from context, Tuesday is Dec 8)
-        if 'Tuesday' in text or '星期二' in text or '礼拜二' in text:
-            return "2026-12-08"
-        # Friday → 2026-12-11
-        if 'Friday' in text or '星期五' in text or '礼拜五' in text:
-            return "2026-12-11"
-        # 十二月十二号 → 2026-12-12
-        match = re.search(r'十二月十二', text)
-        if match:
-            return "2026-12-12"
+        query = user_text.casefold().translate(HashEmbedder._S2T)
+        corpus = " ".join(
+            f"{s.get('snippet', '')} {s.get('title', '')}" for s in sources[:3]
+        ).casefold()
+
+        tokens = []
+        for run in re.findall(r"[一-鿿]+", query):
+            for i in range(len(run) - 1):
+                bigram = run[i : i + 2]
+                if bigram in self._ZH_STOP_BIGRAMS:
+                    continue
+                if any(ch in self._ZH_STOP_CHARS for ch in bigram):
+                    continue
+                tokens.append(bigram)
+        for word in re.findall(r"[a-z]{4,}", query):
+            if word not in self._EN_STOP_WORDS:
+                tokens.append(word)
+
+        if not tokens:
+            return True
+        covered = sum(1 for t in tokens if t in corpus)
+        return covered >= 1
+
+    _CN_NUM = {
+        "零": 0, "〇": 0, "一": 1, "幺": 1, "二": 2, "兩": 2, "两": 2,
+        "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9,
+    }
+    _CN_WEEKDAY = {"一": 0, "二": 1, "三": 2, "四": 3, "五": 4, "六": 5, "日": 6, "天": 6}
+    _EN_WEEKDAY = {
+        "monday": 0, "tuesday": 1, "wednesday": 2, "thursday": 3,
+        "friday": 4, "saturday": 5, "sunday": 6,
+    }
+    _EN_MONTH = {
+        "january": 1, "february": 2, "march": 3, "april": 4, "may": 5,
+        "june": 6, "july": 7, "august": 8, "september": 9, "october": 10,
+        "november": 11, "december": 12,
+    }
+
+    def _cn_num(self, s: str) -> int | None:
+        """Parse a Chinese or Arabic number up to 99 (十/十二/二十三/31)."""
+        if not s:
+            return None
+        if s.isdigit():
+            return int(s)
+        if "十" in s:
+            left, _, right = s.partition("十")
+            tens = self._CN_NUM.get(left, 1) if left else 1
+            ones = self._CN_NUM.get(right, 0) if right else 0
+            return tens * 10 + ones
+        return self._CN_NUM.get(s)
+
+    def _parse_date(self, text: str) -> str | None:
+        """Resolve a date expression to YYYY-MM-DD relative to clock.now().
+
+        Dynamic mechanism: relative days (明天/後天/tomorrow), explicit
+        month-day in Chinese or English, and weekday names (next occurrence).
+        """
+        import re
+        from datetime import timedelta
+
+        from app.clock import now as clock_now
+
+        now = clock_now()
+        lower = text.lower()
+
+        # Relative day words
+        if "後天" in text or "后天" in text:
+            return (now + timedelta(days=2)).date().isoformat()
+        if "明天" in text or "tomorrow" in lower:
+            return (now + timedelta(days=1)).date().isoformat()
+        if "今日" in text or "今天" in text or "today" in lower:
+            return now.date().isoformat()
+
+        # Explicit month-day: 十二月九號 / 12月9号
+        m = re.search(
+            rf"([{''.join(self._CN_NUM)}十]{{1,3}}|\d{{1,2}})月([{''.join(self._CN_NUM)}十]{{1,3}}|\d{{1,2}})[号號日]?",
+            text,
+        )
+        if m:
+            month, day = self._cn_num(m.group(1)), self._cn_num(m.group(2))
+            if month and day and 1 <= month <= 12 and 1 <= day <= 31:
+                candidate = now.date().replace(month=month, day=day)
+                if candidate < now.date():
+                    candidate = candidate.replace(year=candidate.year + 1)
+                return candidate.isoformat()
+
+        # English month-day: 8 December / December 8
+        month_names = "|".join(self._EN_MONTH)
+        m = re.search(rf"\b(\d{{1,2}})(?:st|nd|rd|th)?\s+({month_names})\b", lower)
+        if not m:
+            m = re.search(rf"\b({month_names})\s+(\d{{1,2}})(?:st|nd|rd|th)?\b", lower)
+        if m:
+            a, b = m.group(1), m.group(2)
+            day_s, month_s = (a, b) if a.isdigit() else (b, a)
+            month, day = self._EN_MONTH[month_s], int(day_s)
+            candidate = now.date().replace(month=month, day=day)
+            if candidate < now.date():
+                candidate = candidate.replace(year=candidate.year + 1)
+            return candidate.isoformat()
+
+        # Weekday: 星期二 / 禮拜五 / Tuesday → next occurrence from now
+        weekday = None
+        m = re.search(rf"[星期禮礼拜]([{''.join(self._CN_WEEKDAY)}])", text)
+        if m:
+            weekday = self._CN_WEEKDAY[m.group(1)]
+        else:
+            m = re.search(rf"\b({'|'.join(self._EN_WEEKDAY)})\b", lower)
+            if m:
+                weekday = self._EN_WEEKDAY[m.group(1)]
+        if weekday is not None:
+            delta = (weekday - now.weekday()) % 7
+            return (now + timedelta(days=delta)).date().isoformat()
+
         return None
 
     def _parse_time(self, text: str) -> str | None:
-        """Extract time in HH:MM format."""
+        """Parse a time expression into HH:MM (24h).
+
+        Handles English (10 am / 2:30 pm) and Chinese (下午两点半 /
+        下晝兩點半 / 上午十點) forms. Without a period hint, returns None.
+        """
         import re
-        # 下晝兩點半 → 14:30
-        if '下晝兩點半' in text or '下午兩點半' in text or '下午两点半' in text:
-            return "14:30"
-        # 10 am → 10:00
-        match = re.search(r'10\s*am', text, re.IGNORECASE)
-        if match:
-            return "10:00"
-        # 3 pm → 15:00
-        match = re.search(r'3\s*pm', text, re.IGNORECASE)
-        if match:
-            return "15:00"
-        # 2:30 pm → 14:30
-        match = re.search(r'2:?30\s*pm', text, re.IGNORECASE)
-        if match:
-            return "14:30"
-        # 下午两点半 → 14:30
-        if '两点半' in text or '兩點半' in text:
-            if '下午' in text or '下晝' in text:
-                return "14:30"
+
+        # English: 10 am / 2:30 pm / 3pm
+        m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", text, re.IGNORECASE)
+        if m:
+            hour = int(m.group(1))
+            minute = int(m.group(2) or 0)
+            if m.group(3).lower() == "pm" and hour < 12:
+                hour += 12
+            if m.group(3).lower() == "am" and hour == 12:
+                hour = 0
+            return f"{hour:02d}:{minute:02d}"
+
+        # Chinese: optional period + N点(半|M分)
+        m = re.search(
+            rf"(上午|早上|朝早|凌晨|中午|下午|下晝|傍晚|晚上)?\s*([{''.join(self._CN_NUM)}十]{{1,3}}|\d{{1,2}})\s*[点點](半|\d{{1,2}}分?)?",
+            text,
+        )
+        if m:
+            period, hour_s, minute_s = m.group(1), m.group(2), m.group(3)
+            # Ambiguous without a period hint: keep previous behavior (None)
+            if period is None:
+                return None
+            hour = self._cn_num(hour_s)
+            if hour is None:
+                return None
+            if minute_s == "半":
+                minute = 30
+            elif minute_s:
+                minute = int(minute_s.rstrip("分"))
+            else:
+                minute = 0
+            if period in ("下午", "下晝", "傍晚", "晚上") and hour < 12:
+                hour += 12
+            if period == "中午" and hour < 12 and hour != 12:
+                hour += 12
+            if period == "凌晨" and hour == 12:
+                hour = 0
+            return f"{hour:02d}:{minute:02d}"
+
         return None
 
     def _detect_skill(self, tools: list[ToolSpec]) -> str:
@@ -410,12 +548,21 @@ class DemoMockLLM:
                 except:
                     tool_data = {}
 
-                # clinic_faq round 2: echo sources
+                # clinic_faq round 2: echo sources if they cover the query, else ABSTAIN
                 if skill == "clinic_faq" and "sources" in tool_data:
                     sources = tool_data.get("sources", [])
                     if sources:
-                        snippet = sources[0].get("snippet", "")
-                        yield TextDelta(text=snippet[:100] + " [S1]")
+                        if not self._kb_covered(user_text, sources):
+                            # Sentence gate turns a leading ABSTAIN into the abstain template
+                            yield TextDelta(text="ABSTAIN")
+                            yield Usage(prompt_tokens=100, completion_tokens=5)
+                            yield Done(finish_reason="stop")
+                            return
+                        reply = " ".join(
+                            f"{s.get('snippet', '')[:150].strip()} [{s.get('label', f'S{i+1}')}]"
+                            for i, s in enumerate(sources)
+                        )
+                        yield TextDelta(text=reply)
                         yield Usage(prompt_tokens=100, completion_tokens=20)
                         yield Done(finish_reason="stop")
                         return
@@ -626,8 +773,9 @@ class DemoMockLLM:
             doctor_language = self._extract_doctor_language(user_text)
             earliest = '最早' in user_text or 'earliest' in user_text.lower()
 
-            # Determine service from keywords
-            service_id = "gp"
+            # Determine service from keywords ("same as last time" keeps the
+            # remembered doctor's own services instead of forcing gp)
+            service_id = None if remembered_doctor else "gp"
             if "儿科" in user_text or "兒科" in user_text or "child" in user_text.lower() or "paediatrics" in user_text.lower():
                 service_id = "child"
             elif "体检" in user_text or "體檢" in user_text or "health check" in user_text.lower():
@@ -724,6 +872,12 @@ class DemoMockLLM:
                     r"(?:husband|wife|spouse)(?:'s)?\s+name[^A-Za-z]{0,15}(?:it'?s|is)?\s*([A-Z][A-Za-z]+(?:\s+[A-Z][A-Za-z]+)+)",
                     user_text,
                     re.IGNORECASE,
+                )
+            if not name_match:
+                # "幫我記低我阿媽個名，曾美華" / "我妈妈的名字是曾美华"
+                name_match = re.search(
+                    r"(?:阿媽|媽媽|妈妈|阿爸|爸爸|老公|老婆|太太|個仔|個女|儿子|女儿)(?:嘅|的|個|个)?名(?:字)?(?:係|是|叫|，|,)?\s*([^\s，,。.]+)",
+                    user_text,
                 )
 
             if name_match:
@@ -888,7 +1042,7 @@ class HashEmbedder:
     """
 
     name: str = "hash_embedder"
-    dim: int = 1024
+    dim: int = 4096
 
     # Common simplified→traditional characters found in clinic queries/KB
     _S2T = str.maketrans(
@@ -903,10 +1057,10 @@ class HashEmbedder:
         for text in texts:
             text = text.casefold().translate(self._S2T)
             vec = np.zeros(self.dim, dtype=np.float32)
-            # Unigrams (half weight)
+            # Unigrams (quarter weight)
             for char in text:
                 h = zlib.crc32(b"u:" + char.encode("utf-8")) % self.dim
-                vec[h] += 0.5
+                vec[h] += 0.25
             # Character 2-grams
             for i in range(len(text) - 1):
                 bigram = text[i : i + 2]

@@ -13,27 +13,44 @@ class MockSoftMemory:
 
     name = "mock"
 
+    # Bilingual topic synonyms: English query words → Chinese memory keywords.
+    # Matches get double weight so a relevant English query can retrieve
+    # Cantonese/Mandarin memories (the real backends do this via embeddings).
+    _SYNONYMS: dict[str, list[str]] = {
+        "branch": ["分店"],
+        "morning": ["朝早", "上午"],
+        "afternoon": ["下晝", "下午"],
+        "doctor": ["醫生"],
+    }
+
     def __init__(self):
         # patient_id -> list[MemoryHit]
         self._memories: dict[str, list[MemoryHit]] = {}
 
     async def search(self, patient_id: str, query: str, limit: int = 5) -> list[MemoryHit]:
-        """Search by character overlap score."""
+        """Search by character overlap score (zero-overlap results are dropped)."""
         memories = self._memories.get(patient_id, [])
         if not memories:
             return []
 
-        # Score by character overlap
+        # Score by character overlap (+ weighted synonym matches)
         query_chars = set(query)
+        query_lower = query.casefold()
+        syn_chars: set[str] = set()
+        for word, equivalents in self._SYNONYMS.items():
+            if word in query_lower:
+                for eq in equivalents:
+                    syn_chars.update(eq)
+
         scored = []
         for mem in memories:
             mem_chars = set(mem.text)
             if not mem_chars:
-                score = 0.0
-            else:
-                overlap = len(query_chars & mem_chars)
-                score = overlap / len(mem_chars)
-            scored.append((score, mem))
+                continue
+            overlap = len(query_chars & mem_chars) + 2 * len(syn_chars & mem_chars)
+            score = overlap / len(mem_chars)
+            if score > 0:
+                scored.append((score, mem))
 
         # Sort by score descending
         scored.sort(key=lambda x: x[0], reverse=True)

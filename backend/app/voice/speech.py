@@ -141,6 +141,9 @@ class SpeechOutput:
             key, self.reply_lang, display_formatted, spoken_formatted
         )
 
+        # Observability: let clients/eval know which template was played
+        await self.deps.outbox.emit("template_played", {"key": key})
+
         # Template sentences don't go through gates (already vetted content)
         # and don't go through splitter (already complete sentence)
         await self._enqueue_raw(display_text, spoken_text)

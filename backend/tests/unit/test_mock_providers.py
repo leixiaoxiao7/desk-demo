@@ -344,10 +344,10 @@ class TestHashEmbedder:
 
         result = await embedder.embed(texts)
 
-        assert result.shape == (3, 256)
+        assert result.shape == (3, 4096)
         assert result.dtype == np.float32
 
     def test_dim_attribute(self):
         """Should declare dimension."""
         embedder = HashEmbedder()
-        assert embedder.dim == 256
+        assert embedder.dim == 4096

@@ -99,7 +99,14 @@ def get_deps() -> Deps:
         from app.rag.index import KnowledgeIndex
         from app.safety.guard import SafetyGuard
 
-        repo = Repository(Path(__file__).parent.parent / "data" / "voicedesk.db")
+        # Resolve DB path from the *current* settings object at call time
+        # (eval harness swaps app.config.settings to point at a temp seed DB)
+        import app.config
+
+        db_path = Path(app.config.settings.db_path)
+        if not db_path.is_absolute():
+            db_path = Path(__file__).parent.parent / db_path
+        repo = Repository(db_path)
         profile_store = ProfileStore(repo)
 
         # Soft memory needs embedder
@@ -132,17 +139,15 @@ def get_deps() -> Deps:
             clinic_data=clinic_data,
         )
 
-        # Load RAG index
-        kb_dir = Path(__file__).parent.parent / "data" / "kb"
-        knowledge_index = KnowledgeIndex(embedder, kb_dir) if kb_dir.exists() else None
-        if knowledge_index is not None:
-            try:
-                knowledge_index.load()
-            except (FileNotFoundError, ValueError) as exc:
-                import logging
+        # Load RAG index (built by python -m app.rag.ingest into data/index)
+        knowledge_index = KnowledgeIndex(embedder)
+        try:
+            knowledge_index.load()
+        except (FileNotFoundError, ValueError) as exc:
+            import logging
 
-                logging.getLogger(__name__).warning("RAG index not loaded: %s", exc)
-                knowledge_index = None
+            logging.getLogger(__name__).warning("RAG index not loaded: %s", exc)
+            knowledge_index = None
 
         # Create guard
         guard = SafetyGuard()

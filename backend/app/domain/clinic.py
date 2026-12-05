@@ -79,6 +79,13 @@ class Clinic:
                 return d
         return None
 
+    def tts_aliases(self, lang: Lang) -> dict[str, str]:
+        """Aggregate all doctors' TTS alias maps for a language."""
+        aliases: dict[str, str] = {}
+        for d in self.doctors:
+            aliases.update(d.tts_alias.get(lang, {}))
+        return aliases
+
     def get_branch(self, branch_id: str) -> Branch | None:
         """Get branch by id."""
         for b in self.branches:

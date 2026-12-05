@@ -28,7 +28,7 @@
 - **專科**：health check and vaccination
 - **語言**：廣東話, 英文
 - **服務**：身體檢查, 流感疫苗
-- **應診時間**：星期二下午; 星期四下午; 星期六上午
+- **應診時間**：星期二下午; 星期四下午; 星期六上午、下午
 
 ### 曾家明醫生
 - **分店**：沙田分店
@@ -65,7 +65,7 @@
 - **Specialty**: health check and vaccination
 - **Languages**: Cantonese, English
 - **Services**: health check, flu vaccine
-- **Consultation hours**: Tuesday afternoon; Thursday afternoon; Saturday morning
+- **Consultation hours**: Tuesday afternoon; Thursday afternoon; Saturday morning, afternoon
 
 ### Dr Tsang Ka Ming
 - **Branch**: Sha Tin branch

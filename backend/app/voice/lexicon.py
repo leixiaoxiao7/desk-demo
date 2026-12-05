@@ -73,8 +73,16 @@ class Lexicon:
 
         # Add patient-specific entries
         if patient:
-            for lang in ["yue", "en", "zh"]:
-                entries[lang].update(patient.reading_aliases(lang))
+            reading_aliases = getattr(patient, "reading_aliases", None)
+            if callable(reading_aliases):
+                # Patients exposing reading_aliases(lang) directly
+                for lang in ["yue", "en", "zh"]:
+                    entries[lang].update(reading_aliases(lang))
+            elif hasattr(patient, "lexicon_entries"):
+                # PatientContext: ready-made {display: spoken} name entries
+                patient_entries = patient.lexicon_entries()
+                for lang in ["yue", "zh"]:
+                    entries[lang].update(patient_entries)
 
         return cls(entries)
 

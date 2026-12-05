@@ -208,9 +208,10 @@ async def test_say_template(deps, turn):
 
     await worker_task
 
-    # Check event
-    assert len(deps.outbox.events) == 1
-    text = deps.outbox.events[0][1]["display_text"]
+    # Check events: template_played first, then assistant_sentence
+    assert len(deps.outbox.events) == 2
+    assert deps.outbox.events[0] == ("template_played", {"key": "greeting"})
+    text = deps.outbox.events[1][1]["display_text"]
     assert "你好" in text
     assert "示範醫療集團" in text
 
@@ -292,8 +293,9 @@ async def test_gate_abstain(deps, turn):
     await worker_task
 
     # Should emit abstain template, not ABSTAIN text
-    assert len(deps.outbox.events) == 1
-    text = deps.outbox.events[0][1]["display_text"]
+    assert len(deps.outbox.events) == 2
+    assert deps.outbox.events[0] == ("template_played", {"key": "abstain"})
+    text = deps.outbox.events[1][1]["display_text"]
     assert "ABSTAIN" not in text
     assert "搵唔到" in text or "找不到" in text or "can't find" in text.lower()
 
@@ -345,8 +347,9 @@ async def test_gate_medical_advice(deps, turn):
     await worker_task
 
     # Blocked sentence not shown, but decline_medical_advice template emitted
-    assert len(deps.outbox.events) == 1
-    text = deps.outbox.events[0][1]["display_text"]
+    assert len(deps.outbox.events) == 2
+    assert deps.outbox.events[0] == ("template_played", {"key": "decline_medical_advice"})
+    text = deps.outbox.events[1][1]["display_text"]
     assert "醫療意見" in text or "medical advice" in text.lower()
 
 

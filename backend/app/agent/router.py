@@ -92,6 +92,14 @@ RULES: list[tuple[str, re.Pattern]] = [
     ),
     # 5. Booking (before naming patterns)
     ("booking", re.compile(r"約|约|\bbook\b|make an appointment", re.IGNORECASE)),
+    # 5.5. Clinic FAQ service questions (after booking/manage rules)
+    (
+        "clinic_faq",
+        re.compile(
+            r"parking|泊車|停車|停车|保險|保险|insurance|牙科|dental",
+            re.IGNORECASE,
+        ),
+    ),
     # 6. Identity: phone + surname
     (
         "profile",
@@ -106,7 +114,7 @@ RULES: list[tuple[str, re.Pattern]] = [
         re.compile(
             r"我(叫|姓)|我嘅名|我的名字|my name is|call me|叫我做|"
             r"[一-鿿]{2,4}[嘅的][一-鿿](字)?[，,。]|"
-            r"(阿媽|媽媽|妈妈|阿爸|爸爸|個仔|儿子|個女|女儿|老公|老婆|太太|husband|wife)(叫|嘅名|的名字|'?s name)|"
+            r"(阿媽|媽媽|妈妈|阿爸|爸爸|個仔|儿子|個女|女儿|老公|老婆|太太|husband|wife)(叫|嘅名|個名|个名|的名字|'?s name)|"
             r"讀做|读作|pronounced|save.{0,20}name",
             re.IGNORECASE,
         ),

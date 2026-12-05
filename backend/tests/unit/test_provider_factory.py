@@ -71,7 +71,7 @@ class TestProviderFactory:
 
         assert isinstance(embedder, HashEmbedder)
         assert embedder.name == "hash_embedder"
-        assert embedder.dim == 256
+        assert embedder.dim == 4096
 
     def test_create_asr_azure_requires_credentials(self):
         """Azure ASR requires api_key and region."""

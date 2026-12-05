@@ -91,10 +91,17 @@ async def load_context(state: GraphState, config: RunnableConfig) -> dict:
         mem.label = label
         turn.issued_labels[label] = ("memory", mem.id)
 
+    # Register labels with the citation gate so [P#]/[M#] replies are allowed
+    if turn.speech:
+        for label in turn.issued_labels:
+            turn.speech.add_citation(label)
+
     # Update pronunciation lexicon
-    if patient:
-        lexicon_entries = patient.lexicon_entries()
-        turn.speech.set_lexicon_entries(lexicon_entries)
+    if patient and turn.speech:
+        from app.voice.lexicon import Lexicon
+        from app.agent.tools import _get_clinic
+
+        turn.speech.set_lexicon(Lexicon.build(_get_clinic(), patient))
 
     # Load pending action
     pending = None
@@ -325,6 +332,11 @@ async def tools(state: GraphState, config: RunnableConfig) -> dict:
                 mem.label = label
                 turn.issued_labels[label] = ("memory", mem.id)
 
+            # Register re-issued labels with the citation gate
+            if turn.speech:
+                for label in turn.issued_labels:
+                    turn.speech.add_citation(label)
+
             updates["patient"] = patient
             updates["memories"] = memories
 
@@ -554,7 +566,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
                 attrs={"error_code": e.code},
             ))
 
-            await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False})
+            await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False, "error_code": e.code})
 
         except Exception as e:
             logger.exception(f"Tool {call.name} failed")
@@ -569,7 +581,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
                 ok=False,
             ))
 
-            await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False})
+            await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False, "error_code": "TOOL_FAILED"})
 
     return results
 
@@ -609,7 +621,8 @@ def decide_terminal(results: list[Any], turn, deps) -> Terminal | None:
     # Check search_knowledge only with no results
     tools_used = {r.data.get("tool") if r.data else None for r in results}
     if tools_used == {"search_knowledge"} and all(r.ok and not r.data.get("sources") for r in results if r.data):
-        skill_spec = deps.skill_registry.get(turn.final_state.get("skill") if hasattr(turn, "final_state") else "clinic_faq")
+        final_state = getattr(turn, "final_state", None) or {}
+        skill_spec = deps.skill_registry.get(final_state.get("skill") or "clinic_faq")
         return Terminal(template=skill_spec.abstain_template if skill_spec else "abstain")
 
     # Check recall_memory only with no results

@@ -344,6 +344,51 @@ class Repository:
         )
         return rows
 
+    def query_appointments(
+        self,
+        patient_id: str | None = None,
+        status: str | None = None,
+        order_by: str = "start",
+    ) -> list[dict]:
+        """Query appointments with optional filters (synchronous)."""
+        if order_by not in ("start", "ref", "created_at"):
+            order_by = "start"
+        sql = "SELECT * FROM appointments WHERE 1=1"
+        params: list = []
+        if patient_id:
+            sql += " AND patient_id = ?"
+            params.append(patient_id)
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+        sql += f" ORDER BY {order_by}"
+        with self._lock:
+            conn = self._get_connection()
+            cursor = conn.execute(sql, tuple(params))
+            return [dict(r) for r in cursor.fetchall()]
+
+    async def query_patients_by_phone(self, phone: str) -> list[dict]:
+        """Query patients by phone number.
+
+        Args:
+            phone: Phone number to search for
+
+        Returns:
+            List of patient records matching the phone number
+        """
+        rows = await self.execute(
+            """
+            SELECT patient_id, phone, name_zh, name_en, surname_zh, surname_en,
+                   preferred_call, spelling_note, reading_aliases, lang_pref,
+                   consent_memory, created_at, updated_at
+            FROM patients
+            WHERE phone = ?
+            """,
+            (phone,),
+            fetch_all=True,
+        )
+        return rows
+
     async def clear_all_data(self) -> None:
         """Clear all data from all tables."""
         await self._execute_script("""

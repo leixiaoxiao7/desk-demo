@@ -70,7 +70,7 @@
       "name": {"yue": "李家輝醫生", "en": "Dr Lee Ka Fai", "zh": "李家辉医生"},
       "aliases": ["李家輝", "李家辉", "lee ka fai", "李醫生", "李医生", "dr lee"],
       "specialty": "health check and vaccination", "languages": ["yue", "en"], "services": ["body_check", "flu_vaccine"],
-      "schedule": {"tue": ["pm"], "thu": ["pm"], "sat": ["am"]},
+      "schedule": {"tue": ["pm"], "thu": ["pm"], "sat": ["am", "pm"]},
       "tts_alias": {}
     },
     {
