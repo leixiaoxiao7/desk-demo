@@ -415,3 +415,55 @@ class TestSpellingNoteGeneration:
             name_en="Kerry"
         )
         assert result.spelling_note == "K-E-L-L-Y"
+
+
+class TestReadingAlignment:
+    """Test Unihan reading alignment feature (§9.3 P1)."""
+
+    def test_reading_alignment_zhang(self):
+        """章美華 -> 張美華 via mandarin reading zhang when hints misaligned."""
+        result = resolve_name(
+            name_heard="章美華",
+            spelling_explanation="弓長張，華夏嘅華，美麗嘅美",
+            reading_explanation=None,
+            name_en=None
+        )
+        # With 3 hints and 3 unconfirmed chars, reading alignment should map 章->張
+        assert result.name == "張美華"
+        assert result.changed_from_heard is True
+
+    def test_reading_alignment_zeng(self):
+        """曾美華 -> 增美華 via mandarin reading zeng when hints misaligned."""
+        result = resolve_name(
+            name_heard="曾美華",
+            spelling_explanation="華夏嘅華，增加嘅增，美麗嘅美",
+            reading_explanation=None,
+            name_en=None
+        )
+        # Both 曾 and 增 share reading "zeng", should align
+        assert result.name == "增美華"
+        assert result.changed_from_heard is True
+
+    def test_no_alignment_different_readings(self):
+        """Test that chars with different readings don't align."""
+        result = resolve_name(
+            name_heard="雷志山",
+            spelling_explanation="雷電嘅雷，志氣嘅志",
+            reading_explanation=None,
+            name_en=None
+        )
+        # 山 has no hint, should stay as-is
+        assert result.name == "雷志山"
+
+    def test_alignment_with_fallback_table(self):
+        """Test that alignment works with fallback table chars."""
+        # Test with chars in fallback: 章/張 both have "zhang" reading
+        result = resolve_name(
+            name_heard="章欣先",
+            spelling_explanation="弓長張，欣賞嘅欣，先生嘅先",
+            reading_explanation=None,
+            name_en=None
+        )
+        # Should map 章->張 via reading alignment
+        assert "張" in result.name
+

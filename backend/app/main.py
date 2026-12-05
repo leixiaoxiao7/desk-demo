@@ -15,9 +15,67 @@ from app.config import settings
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     # Startup
+    if settings.enable_filler:
+        await presynthesize_templates()
     yield
     # Shutdown
     await ws.shutdown_registry()
+
+
+async def presynthesize_templates():
+    """Pre-synthesize fixed templates on startup when enable_filler is True.
+
+    Synthesizes templates: greeting, filler_checking, abstain, memory_none,
+    decline_medical_advice, decline_out_of_scope, handoff_requested
+    across langs: yue, en, zh
+
+    Failures log warning and continue (never block startup).
+    """
+    import logging
+    from app.deps import get_deps
+    from app.agent import templates
+    from app.voice import speech
+
+    logger = logging.getLogger(__name__)
+
+    template_keys = [
+        "greeting",
+        "filler_checking",
+        "abstain",
+        "memory_none",
+        "decline_medical_advice",
+        "decline_out_of_scope",
+        "handoff_requested",
+    ]
+    langs = ["yue", "en", "zh"]
+
+    deps = get_deps()
+
+    for key in template_keys:
+        for lang in langs:
+            try:
+                # Render template to get spoken text
+                display_text, spoken_text = templates.render(key, lang, {}, {})
+
+                # Get voice for this lang
+                voice_map = {
+                    "yue": deps.settings.tts_voice_yue,
+                    "en": deps.settings.tts_voice_en,
+                    "zh": deps.settings.tts_voice_zh,
+                }
+                voice = voice_map[lang]
+
+                # Synthesize
+                audio = await deps.tts.synthesize(spoken_text, lang, voice)
+
+                # Store in cache
+                speech.PRESYNTH_CACHE[(key, lang)] = audio
+
+                logger.info(f"Pre-synthesized template: {key}/{lang}")
+
+            except Exception as e:
+                logger.warning(f"Failed to pre-synthesize {key}/{lang}: {e}")
+                # Continue to next template
 
 
 app = FastAPI(title="VoiceDesk", lifespan=lifespan)

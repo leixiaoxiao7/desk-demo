@@ -505,12 +505,18 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
 
     results = []
     action_proposed = False
+    filler_played = False
 
     for call in calls:
         span_start = int(time.time() * 1000)
 
         # Emit tool_started
         await turn.emit("tool_started", {"name": call.name, "call_id": call.id})
+
+        # Filler: play once per turn on first tool call
+        if deps.settings.enable_filler and not filler_played and not call.name.startswith("propose_"):
+            filler_played = True
+            await turn.speech.say_template("filler_checking", {}, {})
 
         # Check if tool allowed
         if call.name not in allowed_tools:

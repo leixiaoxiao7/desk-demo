@@ -20,6 +20,30 @@ COMMON_SURNAMES = (
     "武康賀贺嚴严尹錢钱施牛洪龔龚區区麥麦冼岑温植甘歐欧區区"
 )
 
+# Lazy-loaded Unihan reading data
+_UNIHAN_READINGS: dict | None = None
+
+
+def _load_unihan_readings() -> dict:
+    """Load Unihan reading alignment data from data/unihan_readings.json.
+
+    Returns empty dict if file missing (feature silently skipped).
+    Caches result.
+    """
+    global _UNIHAN_READINGS
+    if _UNIHAN_READINGS is not None:
+        return _UNIHAN_READINGS
+
+    try:
+        unihan_path = Path(__file__).parent.parent.parent / "data" / "unihan_readings.json"
+        with open(unihan_path, "r", encoding="utf-8") as f:
+            _UNIHAN_READINGS = json.load(f)
+        return _UNIHAN_READINGS
+    except (FileNotFoundError, json.JSONDecodeError):
+        # File missing or corrupt: skip feature silently
+        _UNIHAN_READINGS = {}
+        return _UNIHAN_READINGS
+
 # NATO phonetic alphabet
 NATO_ALPHABET = {
     "alpha": "A", "bravo": "B", "charlie": "C", "delta": "D", "echo": "E",
@@ -393,6 +417,42 @@ def resolve_name(
     rem = [h for h in word_hints if h not in heard_chars]
     unc = [c for c in distinct if c not in confirmed]
 
+    # Step 3a: Reading alignment (before 3c/3d rules)
+    # Try to map unconfirmed heard chars to candidates via tone-stripped readings
+    if rem and unc and len(rem) != len(unc):
+        unihan = _load_unihan_readings()
+        if unihan:
+            # Try to align heard chars to remaining hints by reading
+            reading_mapping = {}
+            for heard_char in unc:
+                if heard_char not in unihan:
+                    continue
+                heard_readings = set(unihan[heard_char].get("mandarin", []) + unihan[heard_char].get("cantonese", []))
+
+                for hint_char in rem:
+                    if hint_char in reading_mapping.values():
+                        continue  # Already mapped
+                    if hint_char not in unihan:
+                        continue
+                    hint_readings = set(unihan[hint_char].get("mandarin", []) + unihan[hint_char].get("cantonese", []))
+
+                    # Check if any reading matches
+                    if heard_readings & hint_readings:
+                        reading_mapping[heard_char] = hint_char
+                        break
+
+            # Apply reading mappings
+            if reading_mapping:
+                for heard_char, hint_char in reading_mapping.items():
+                    mapping[heard_char] = hint_char
+                    if heard_char in unc:
+                        unc.remove(heard_char)
+                    if hint_char in rem:
+                        rem.remove(hint_char)
+                methods.append("reading_alignment")
+                result.changed_from_heard = True
+
+    # Step 3c/3d: Original rules
     if rem:
         if len(rem) == len(unc):
             # Map in order

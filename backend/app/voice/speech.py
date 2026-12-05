@@ -27,6 +27,10 @@ if TYPE_CHECKING:
     from app.runtime.turn import Turn, Dependencies
 
 
+# Pre-synthesized template cache: {(template_key, lang): audio_bytes}
+PRESYNTH_CACHE: dict[tuple[str, str], bytes] = {}
+
+
 class SpeechOutput:
     """Manages sentence-by-sentence TTS for one turn.
 
@@ -67,8 +71,9 @@ class SpeechOutput:
         self.splitter = SentenceSplitter()
         self.gates: SentenceGates | None = None  # Initialized when issued_citations known
 
-        # Sentence queue: (index, display_text, spoken_text, lang)
-        self._sentence_queue: asyncio.Queue[tuple[int, str, str, Lang] | None] = asyncio.Queue()
+        # Sentence queue: (index, display_text, spoken_text, lang, cache_key)
+        # cache_key is None for sentences requiring synthesis, or (template_key, lang) for cached
+        self._sentence_queue: asyncio.Queue[tuple[int, str, str, Lang, tuple[str, str] | None] | None] = asyncio.Queue()
         self._sentence_index = 0
         self._is_first_sentence = True
         self._speaking_started = False
@@ -146,7 +151,11 @@ class SpeechOutput:
 
         # Template sentences don't go through gates (already vetted content)
         # and don't go through splitter (already complete sentence)
-        await self._enqueue_raw(display_text, spoken_text)
+        # For fixed templates with no variables, pass cache key
+        cache_key = None
+        if not display_vars and not spoken_vars:
+            cache_key = (key, self.reply_lang)
+        await self._enqueue_raw(display_text, spoken_text, cache_key)
 
     async def finish(self) -> None:
         """Flush splitter and wait until TTS queue empty.
@@ -178,7 +187,7 @@ class SpeechOutput:
 
         Runs in background TaskGroup. Processes queue until None sentinel.
         Each sentence:
-        1. Synthesize (timeout 8s, retry once)
+        1. Synthesize (timeout 8s, retry once) or use cache
         2. Emit assistant_sentence JSON
         3. Emit binary audio frame (kind=2, flags=1)
 
@@ -194,14 +203,19 @@ class SpeechOutput:
                     # End sentinel
                     break
 
-                index, display_text, spoken_text, lang = item
+                index, display_text, spoken_text, lang, cache_key = item
 
                 # Emit JSON first
                 await self._emit_sentence_event(index, display_text, lang)
 
-                # Synthesize audio
+                # Synthesize audio (or use cache)
                 try:
-                    audio = await self._synthesize_with_retry(spoken_text, lang)
+                    # Check cache first
+                    if cache_key and cache_key in PRESYNTH_CACHE:
+                        audio = PRESYNTH_CACHE[cache_key]
+                    else:
+                        audio = await self._synthesize_with_retry(spoken_text, lang)
+
                     # Emit binary frame
                     await self._emit_audio_frame(index, audio)
 
@@ -270,15 +284,20 @@ class SpeechOutput:
 
         await self._enqueue_raw(display_text, spoken_text)
 
-    async def _enqueue_raw(self, display_text: str, spoken_text: str) -> None:
+    async def _enqueue_raw(self, display_text: str, spoken_text: str, cache_key: tuple[str, str] | None = None) -> None:
         """Enqueue display and spoken text directly (bypass gates).
 
         Used for templates and gate-approved sentences.
+
+        Args:
+            display_text: Text to display
+            spoken_text: Text to speak
+            cache_key: Optional (template_key, lang) for pre-synthesized cache lookup
         """
         index = self._sentence_index
         self._sentence_index += 1
 
-        await self._sentence_queue.put((index, display_text, spoken_text, self.reply_lang))
+        await self._sentence_queue.put((index, display_text, spoken_text, self.reply_lang, cache_key))
 
     def _prepare_spoken_text(self, sentence: str) -> str:
         """Prepare sentence for TTS.
