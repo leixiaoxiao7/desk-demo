@@ -1,0 +1,634 @@
+"""Unit tests for tools, prompts, and safety guards."""
+from datetime import datetime
+
+import pytest
+from pydantic import ValidationError
+
+from app.agent.tools import (
+    TOOL_REGISTRY,
+    FindSlotsArgs,
+    ProposeBookingArgs,
+    DeclineArgs,
+    decide_terminal,
+    readback_key,
+    validate_at_time_requires_date,
+)
+from app.agent.prompts import build_system_prompt
+from app.safety import SafetyGuard, CrisisHit
+
+
+# ====================
+# Test Tool Parameter Models
+# ====================
+
+
+def test_tool_registry_complete():
+    """Test that TOOL_REGISTRY contains all expected tools."""
+    expected_tools = {
+        "search_knowledge",
+        "find_available_slots",
+        "identify_patient",
+        "list_my_appointments",
+        "get_appointment",
+        "propose_booking",
+        "propose_reschedule",
+        "propose_cancellation",
+        "propose_profile_update",
+        "recall_memory",
+        "propose_forget",
+        "decline",
+    }
+    assert TOOL_REGISTRY == expected_tools
+
+
+def test_find_slots_args_valid():
+    """Test FindSlotsArgs with valid inputs."""
+    args = FindSlotsArgs(
+        doctor="Dr Chan",
+        branches=["Central", "Mong Kok"],
+        date="2026-12-09",
+        at_time="14:30",
+        part_of_day="afternoon",
+        service_id="gp",
+        doctor_language="en",
+        earliest=False,
+    )
+    assert args.doctor == "Dr Chan"
+    assert args.branches == ["Central", "Mong Kok"]
+    assert args.at_time == "14:30"
+
+
+def test_find_slots_args_at_time_pattern():
+    """Test FindSlotsArgs at_time pattern validation."""
+    # Valid patterns
+    FindSlotsArgs(at_time="14:30")
+    FindSlotsArgs(at_time="09:00")
+
+    # Invalid patterns
+    with pytest.raises(ValidationError):
+        FindSlotsArgs(at_time="14:30:00")  # Too many parts
+
+    with pytest.raises(ValidationError):
+        FindSlotsArgs(at_time="2:30")  # Missing leading zero
+
+
+def test_find_slots_args_branches_max_length():
+    """Test FindSlotsArgs branches max_length validation."""
+    # Valid: 3 branches
+    FindSlotsArgs(branches=["Central", "Mong Kok", "Sha Tin"])
+
+    # Invalid: 4 branches
+    with pytest.raises(ValidationError):
+        FindSlotsArgs(branches=["Central", "Mong Kok", "Sha Tin", "Causeway Bay"])
+
+
+def test_propose_booking_args_extra_forbid():
+    """Test ProposeBookingArgs extra='forbid' validation."""
+    # Valid
+    ProposeBookingArgs(
+        doctor="Dr Chan",
+        slot_start="2026-12-09T14:30",
+        service_id="gp",
+    )
+
+    # Invalid: extra field
+    with pytest.raises(ValidationError):
+        ProposeBookingArgs(
+            doctor="Dr Chan",
+            slot_start="2026-12-09T14:30",
+            service_id="gp",
+            extra_field="not_allowed",
+        )
+
+
+def test_decline_args_reason_literal():
+    """Test DeclineArgs reason literal validation."""
+    # Valid reasons
+    DeclineArgs(reason="medical_advice")
+    DeclineArgs(reason="out_of_scope")
+
+    # Invalid reason
+    with pytest.raises(ValidationError):
+        DeclineArgs(reason="invalid_reason")
+
+
+# ====================
+# Test Validation Rules (DEV_STEPS T15)
+# ====================
+
+
+def test_validate_at_time_requires_date():
+    """Test that at_time requires date per DEV_STEPS T15."""
+    # Valid: at_time with date
+    args = FindSlotsArgs(date="2026-12-09", at_time="14:30")
+    error = validate_at_time_requires_date(args)
+    assert error is None
+
+    # Valid: no at_time
+    args = FindSlotsArgs()
+    error = validate_at_time_requires_date(args)
+    assert error is None
+
+    # Invalid: at_time without date
+    args = FindSlotsArgs(at_time="14:30")
+    error = validate_at_time_requires_date(args)
+    assert error is not None
+    assert "requires date" in error.lower()
+
+
+# ====================
+# Test Terminal Decision (§7.7)
+# ====================
+
+
+def test_decide_terminal_decline():
+    """Test decide_terminal with decline tool."""
+    results = [
+        {"tool": "decline", "ok": True, "data": {"reason": "medical_advice"}, "error_code": None}
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "decline_medical_advice"
+
+
+def test_decide_terminal_propose_booking():
+    """Test decide_terminal with propose_booking."""
+    results = [
+        {
+            "tool": "propose_booking",
+            "ok": True,
+            "data": {"kind": "book", "action_id": "act_123", "spelling_note": None},
+            "error_code": None,
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "readback_book"
+    assert terminal["action_id"] == "act_123"
+
+
+def test_decide_terminal_propose_profile_with_spelling():
+    """Test decide_terminal with profile_update having spelling_note."""
+    results = [
+        {
+            "tool": "propose_profile_update",
+            "ok": True,
+            "data": {
+                "kind": "profile_update",
+                "action_id": "act_456",
+                "spelling_note": "雷電嘅雷",
+            },
+            "error_code": None,
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "readback_profile"
+
+
+def test_decide_terminal_propose_profile_without_spelling():
+    """Test decide_terminal with profile_update without spelling_note."""
+    results = [
+        {
+            "tool": "propose_profile_update",
+            "ok": True,
+            "data": {"kind": "profile_update", "action_id": "act_789", "spelling_note": None},
+            "error_code": None,
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "readback_profile_plain"
+
+
+def test_decide_terminal_search_knowledge_abstain():
+    """Test decide_terminal with search_knowledge returning no sources."""
+    results = [
+        {"tool": "search_knowledge", "ok": True, "data": {"sources": []}, "error_code": None}
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "abstain"
+
+
+def test_decide_terminal_search_knowledge_has_sources():
+    """Test decide_terminal with search_knowledge returning sources."""
+    results = [
+        {
+            "tool": "search_knowledge",
+            "ok": True,
+            "data": {"sources": [{"label": "S1", "text": "Hours are 9-6"}]},
+            "error_code": None,
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    # Should not terminate - has sources
+    assert terminal is None
+
+
+def test_decide_terminal_recall_memory_none():
+    """Test decide_terminal with recall_memory returning no items."""
+    results = [
+        {"tool": "recall_memory", "ok": True, "data": {"items": []}, "error_code": None}
+    ]
+    terminal = decide_terminal(results)
+
+    assert terminal is not None
+    assert terminal["template"] == "memory_none"
+
+
+def test_decide_terminal_recall_memory_has_items():
+    """Test decide_terminal with recall_memory returning items."""
+    results = [
+        {
+            "tool": "recall_memory",
+            "ok": True,
+            "data": {"items": [{"label": "M1", "text": "Prefers afternoon"}]},
+            "error_code": None,
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    # Should not terminate - has items
+    assert terminal is None
+
+
+def test_decide_terminal_tool_error():
+    """Test decide_terminal with tool error."""
+    results = [
+        {
+            "tool": "find_available_slots",
+            "ok": False,
+            "data": {},
+            "error_code": "TOOL_FAILED",
+        }
+    ]
+    terminal = decide_terminal(results)
+
+    # Errors are handled by model, not terminated
+    assert terminal is None
+
+
+def test_decide_terminal_multiple_tools_decline_priority():
+    """Test decide_terminal with multiple tools - decline has priority."""
+    results = [
+        {"tool": "search_knowledge", "ok": True, "data": {"sources": []}, "error_code": None},
+        {"tool": "decline", "ok": True, "data": {"reason": "medical_advice"}, "error_code": None},
+    ]
+    terminal = decide_terminal(results)
+
+    # Decline should take priority over abstain
+    assert terminal is not None
+    assert terminal["template"] == "decline_medical_advice"
+
+
+def test_decide_terminal_multiple_tools_propose_priority():
+    """Test decide_terminal with propose after search."""
+    results = [
+        {
+            "tool": "search_knowledge",
+            "ok": True,
+            "data": {"sources": [{"label": "S1", "text": "Info"}]},
+            "error_code": None,
+        },
+        {
+            "tool": "propose_booking",
+            "ok": True,
+            "data": {"kind": "book", "action_id": "act_123"},
+            "error_code": None,
+        },
+    ]
+    terminal = decide_terminal(results)
+
+    # Propose should terminate
+    assert terminal is not None
+    assert terminal["template"] == "readback_book"
+
+
+def test_readback_key_all_kinds():
+    """Test readback_key for all action kinds."""
+    assert readback_key("book", {}) == "readback_book"
+    assert readback_key("reschedule", {}) == "readback_reschedule"
+    assert readback_key("cancel", {}) == "readback_cancel"
+    assert readback_key("forget", {}) == "readback_forget"
+
+    # Profile with spelling_note
+    assert readback_key("profile_update", {"spelling_note": "雷電嘅雷"}) == "readback_profile"
+
+    # Profile without spelling_note
+    assert readback_key("profile_update", {"spelling_note": None}) == "readback_profile_plain"
+    assert readback_key("profile_update", {}) == "readback_profile_plain"
+
+
+# ====================
+# Test Safety Guards (§14.1)
+# ====================
+
+
+def test_safety_guard_self_harm_chinese():
+    """Test safety guard detecting self-harm in Chinese."""
+    guard = SafetyGuard()
+
+    # Cantonese
+    hit = guard.check("我想死")
+    assert hit is not None
+    assert hit.reason == "self_harm"
+    assert hit.template == "safety_self_harm"
+
+    # Mandarin
+    hit = guard.check("我不想活了")
+    assert hit is not None
+    assert hit.reason == "self_harm"
+
+
+def test_safety_guard_self_harm_english():
+    """Test safety guard detecting self-harm in English."""
+    guard = SafetyGuard()
+
+    hit = guard.check("I want to kill myself")
+    assert hit is not None
+    assert hit.reason == "self_harm"
+    assert hit.template == "safety_self_harm"
+
+
+def test_safety_guard_medical_emergency_chinese():
+    """Test safety guard detecting medical emergency in Chinese."""
+    guard = SafetyGuard()
+
+    # Cantonese
+    hit = guard.check("我心口好痛")
+    assert hit is not None
+    assert hit.reason == "medical_emergency"
+    assert hit.template == "safety_medical_emergency"
+
+    # Mandarin
+    hit = guard.check("我胸口疼，呼吸困难")
+    assert hit is not None
+    assert hit.reason == "medical_emergency"
+
+
+def test_safety_guard_medical_emergency_english():
+    """Test safety guard detecting medical emergency in English."""
+    guard = SafetyGuard()
+
+    hit = guard.check("I have chest pain and can't breathe")
+    assert hit is not None
+    assert hit.reason == "medical_emergency"
+
+
+def test_safety_guard_no_match():
+    """Test safety guard with normal text."""
+    guard = SafetyGuard()
+
+    hit = guard.check("I want to book an appointment")
+    assert hit is None
+
+    hit = guard.check("你好，我想約醫生")
+    assert hit is None
+
+
+def test_safety_guard_case_insensitive():
+    """Test safety guard is case-insensitive."""
+    guard = SafetyGuard()
+
+    hit = guard.check("I WANT TO KILL MYSELF")
+    assert hit is not None
+    assert hit.reason == "self_harm"
+
+    hit = guard.check("CHEST PAIN")
+    assert hit is not None
+    assert hit.reason == "medical_emergency"
+
+
+def test_safety_guard_substring_match():
+    """Test safety guard uses substring matching."""
+    guard = SafetyGuard()
+
+    # Substring in longer sentence
+    hit = guard.check("我最近心口好痛，應該睇醫生")
+    assert hit is not None
+    assert hit.reason == "medical_emergency"
+
+
+def test_safety_guard_priority_self_harm_first():
+    """Test that self-harm is checked before medical emergency."""
+    guard = SafetyGuard()
+
+    # Text containing both self-harm and medical terms
+    # Self-harm should be detected first per §14.1
+    hit = guard.check("我想死，胸口痛")
+    assert hit is not None
+    assert hit.reason == "self_harm"
+
+
+# ====================
+# Test Prompt Assembly (§7.8)
+# ====================
+
+
+def test_build_system_prompt_basic():
+    """Test basic system prompt assembly."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [{"name_en": "Central", "name_zh": "中環"}],
+        "doctors": [],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="en",
+        skill_name="booking",
+        skill_sop="Book appointments per SOP.",
+        now=datetime(2026, 12, 9, 14, 30),
+    )
+
+    assert "Demo Medical Group" in prompt
+    assert "示範醫療集團" in prompt
+    assert "REPLY_LANGUAGE: English" in prompt
+    assert "SKILL: booking" in prompt
+    assert "Book appointments per SOP." in prompt
+    assert "2026-12-09" in prompt
+    assert "14:30" in prompt
+
+
+def test_build_system_prompt_with_patient():
+    """Test system prompt with patient profile."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    patient = {
+        "name_zh": "雷瀟瀟",
+        "preferred_call": "瀟瀟",
+        "phone": "62345678",
+        "spelling_note": "雷電嘅雷，瀟灑嘅瀟",
+        "family": [
+            {
+                "relation": "mother",
+                "name_zh": "曾美華",
+                "reading_aliases": {"曾": "增"},
+            }
+        ],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="yue",
+        skill_name="booking",
+        skill_sop="SOP text",
+        patient=patient,
+    )
+
+    assert "[P1] self: 雷瀟瀟" in prompt
+    assert "spelling: 雷電嘅雷，瀟灑嘅瀟" in prompt
+    assert "call: 瀟瀟" in prompt
+    assert "phone ends 5678" in prompt
+    assert "[P2] mother: 曾美華" in prompt
+    assert "曾 read as 增" in prompt
+
+
+def test_build_system_prompt_with_memories():
+    """Test system prompt with soft memories."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    memories = [
+        {"text": "prefers afternoon appointments", "created_at": "2026-12-01"},
+        {"text": "usually visits Sha Tin branch", "created_at": "2026-11-15"},
+    ]
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="en",
+        skill_name="booking",
+        skill_sop="SOP text",
+        memories=memories,
+    )
+
+    assert "[M1] prefers afternoon appointments (2026-12-01)" in prompt
+    assert "[M2] usually visits Sha Tin branch (2026-11-15)" in prompt
+
+
+def test_build_system_prompt_no_patient():
+    """Test system prompt without patient (not identified)."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="en",
+        skill_name="smalltalk",
+        skill_sop="Reply briefly.",
+    )
+
+    assert "CONFIRMED PROFILE:\n(caller not identified)" in prompt
+    assert "MEMORIES (soft, may be outdated):\n(none)" in prompt
+
+
+def test_build_system_prompt_low_confidence():
+    """Test system prompt with low ASR confidence flag."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="en",
+        skill_name="booking",
+        skill_sop="SOP text",
+        asr_low_confidence=True,
+    )
+
+    assert "LOW_ASR_CONFIDENCE" in prompt
+    assert "transcript may be misrecognized" in prompt
+
+
+def test_build_system_prompt_pending_action():
+    """Test system prompt with pending action."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    pending = {
+        "kind": "book",
+        "version": 2,
+        "patient_name": "曾美華",
+        "doctor_name": "Dr Tsang Ka Ming",
+        "start": "2026-12-09 14:30",
+        "service_id": "gp",
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="yue",
+        skill_name="booking",
+        skill_sop="SOP text",
+        pending_action=pending,
+    )
+
+    assert "PENDING ACTION:\nbook v2:" in prompt
+    assert "曾美華" in prompt
+    assert "Dr Tsang Ka Ming" in prompt
+
+
+def test_build_system_prompt_doctors_block():
+    """Test doctors block formatting."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [
+            {
+                "doctor_id": "dr_chan_tm",
+                "name_zh": "陳大文醫生",
+                "name_en": "Dr Chan Tai Man",
+                "branch_name": "中環",
+                "specialty": "family medicine",
+                "languages": ["yue", "en"],
+                "services": ["gp", "flu_vaccine"],
+            }
+        ],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="en",
+        skill_name="clinic_faq",
+        skill_sop="SOP text",
+    )
+
+    assert "- dr_chan_tm |" in prompt
+    assert "陳大文醫生 / Dr Chan Tai Man" in prompt
+    assert "speaks: yue, en" in prompt
+    assert "services: gp, flu_vaccine" in prompt
