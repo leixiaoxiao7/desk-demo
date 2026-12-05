@@ -171,14 +171,13 @@ class ScriptedLLM:
 class DemoMockLLM:
     """Mock LLM for demo when keys not configured.
 
-    First round: picks tool based on keywords.
-    Second round: generic response based on tool results.
+    Stateless per round: when the round follows tool results it
+    acknowledges them; otherwise it picks a tool by keyword or answers
+    with fixed text. (A previous process-global round counter made every
+    turn after the first reply "Got it." regardless of input.)
     """
 
     name: str = "demo_mock_llm"
-
-    def __init__(self):
-        self.round_no = 0
 
     async def stream(
         self,
@@ -189,7 +188,13 @@ class DemoMockLLM:
         max_tokens: int = 600,
     ) -> AsyncIterator[LLMEvent]:
         """Generate demo responses."""
-        self.round_no += 1
+        # After-tool round: generic acknowledgment.
+        if any(m.role == "tool" for m in messages):
+            yield TextDelta(text="Got it. ")
+            yield TextDelta(text="Is there anything else?")
+            yield Usage(prompt_tokens=100, completion_tokens=8)
+            yield Done(finish_reason="stop")
+            return
 
         # Get user text from last user message
         user_msg = next((m for m in reversed(messages) if m.role == "user"), None)
@@ -197,47 +202,39 @@ class DemoMockLLM:
 
         tool_map = {t.name: t for t in tools}
 
-        if self.round_no == 1:
-            # First round: pick a tool based on keywords
-            if "search" in user_text or "知识" in user_text or "knowledge" in user_text:
-                if "search_knowledge" in tool_map:
-                    yield ToolCallsReady(
-                        calls=[
-                            ToolCall(
-                                id="call_1",
-                                name="search_knowledge",
-                                arguments={"query": "demo query"},
-                            )
-                        ]
-                    )
-                    yield Done(finish_reason="tool_calls")
-                    return
-            elif "find" in user_text or "available" in user_text or "slots" in user_text:
-                if "find_available_slots" in tool_map:
-                    yield ToolCallsReady(
-                        calls=[
-                            ToolCall(
-                                id="call_1",
-                                name="find_available_slots",
-                                arguments={"branch": "central"},
-                            )
-                        ]
-                    )
-                    yield Done(finish_reason="tool_calls")
-                    return
+        # Pick a tool based on keywords
+        if "search" in user_text or "知识" in user_text or "knowledge" in user_text:
+            if "search_knowledge" in tool_map:
+                yield ToolCallsReady(
+                    calls=[
+                        ToolCall(
+                            id="call_1",
+                            name="search_knowledge",
+                            arguments={"query": "demo query"},
+                        )
+                    ]
+                )
+                yield Done(finish_reason="tool_calls")
+                return
+        elif "find" in user_text or "available" in user_text or "slots" in user_text:
+            if "find_available_slots" in tool_map:
+                yield ToolCallsReady(
+                    calls=[
+                        ToolCall(
+                            id="call_1",
+                            name="find_available_slots",
+                            arguments={"branch": "central"},
+                        )
+                    ]
+                )
+                yield Done(finish_reason="tool_calls")
+                return
 
-            # No tool, just text
-            yield TextDelta(text="I can help you with that. ")
-            yield TextDelta(text="Please let me know what you need.")
-            yield Usage(prompt_tokens=50, completion_tokens=10)
-            yield Done(finish_reason="stop")
-
-        else:
-            # Second round: generic acknowledgment
-            yield TextDelta(text="Got it. ")
-            yield TextDelta(text="Is there anything else?")
-            yield Usage(prompt_tokens=100, completion_tokens=8)
-            yield Done(finish_reason="stop")
+        # No tool, just text
+        yield TextDelta(text="I can help you with that. ")
+        yield TextDelta(text="Please let me know what you need.")
+        yield Usage(prompt_tokens=50, completion_tokens=10)
+        yield Done(finish_reason="stop")
 
     async def complete_json(
         self,
@@ -264,8 +261,8 @@ class HashEmbedder:
     name: str = "hash_embedder"
     dim: int = 256
 
-    async def embed(self, texts: list[str]) -> np.ndarray:
-        """Embed texts using 2-gram hashing."""
+    def embed_batch_sync(self, texts: list[str]) -> np.ndarray:
+        """Synchronous embedding core (pure CPU, no I/O)."""
         embeddings = []
 
         for text in texts:
@@ -285,3 +282,7 @@ class HashEmbedder:
             embeddings.append(vec)
 
         return np.array(embeddings, dtype=np.float32)
+
+    async def embed(self, texts: list[str]) -> np.ndarray:
+        """Embed texts using 2-gram hashing."""
+        return self.embed_batch_sync(texts)

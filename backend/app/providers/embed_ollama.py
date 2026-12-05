@@ -7,6 +7,7 @@ cosine similarity.
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import json
 
 import httpx
@@ -49,6 +50,15 @@ class OllamaEmbedder:
         async with httpx.AsyncClient(timeout=self.timeout_s) as client:
             return await self._embed_with(client, texts)
 
+    def embed_batch_sync(self, texts: list[str]) -> np.ndarray:
+        """Sync batch embed for Router.route (called inside the asyncio loop)."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return asyncio.run(self.embed(texts))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            return pool.submit(asyncio.run, self.embed(texts)).result()
+
     async def _embed_with(self, client: httpx.AsyncClient, texts: list[str]) -> np.ndarray:
         try:
             response = await asyncio.wait_for(
@@ -71,6 +81,12 @@ class OllamaEmbedder:
                 "Embedding request timed out",
                 retryable=True,
             ) from exc
+        except httpx.ConnectError as exc:
+            raise ProviderError(
+                ErrorCode.EMBED_FAILED,
+                f"Cannot reach Ollama at {self.host}. Run `ollama serve` and `ollama pull {self.model}`",
+                retryable=False,
+            ) from exc
         except httpx.HTTPError as exc:
             raise ProviderError(
                 ErrorCode.EMBED_FAILED,
@@ -81,6 +97,12 @@ class OllamaEmbedder:
 
 
 def _parse_embeddings(response: httpx.Response, *, dim: int, expected: int) -> np.ndarray:
+    if response.status_code == 404:
+        raise ProviderError(
+            ErrorCode.EMBED_FAILED,
+            "Ollama model not found. Run `ollama pull bge-m3`",
+            retryable=False,
+        )
     if response.status_code >= 400:
         detail = " ".join(response.text.split())[:180]
         message = f"Embedding request failed ({response.status_code})"

@@ -32,7 +32,16 @@ class ProviderFactory:
             default_text = getattr(self.settings, "mock_asr_text", "你好")
             return MockASR(default_text=default_text)
 
-        if self.settings.asr_provider.strip().lower() == "azure":
+        # Real mode
+        asr_provider = self.settings.asr_provider.strip().lower()
+        if not asr_provider:
+            raise ProviderError(
+                ErrorCode.ASR_FAILED,
+                "ASR_PROVIDER not configured. Set ASR_PROVIDER=azure in .env",
+                retryable=False,
+            )
+
+        if asr_provider == "azure":
             from .asr_azure import AzureASR
 
             api_key = self.settings.azure_speech_key.strip()
@@ -50,8 +59,8 @@ class ProviderFactory:
             )
 
         raise ProviderError(
-            ErrorCode.INTERNAL,
-            "Real ASR providers not yet implemented",
+            ErrorCode.ASR_FAILED,
+            f"Unknown ASR provider: {asr_provider}",
             retryable=False,
         )
 
@@ -60,7 +69,16 @@ class ProviderFactory:
         if self.settings.provider_mode == "mock":
             return MockTTS()
 
-        if self.settings.tts_provider.strip().lower() == "azure":
+        # Real mode
+        tts_provider = self.settings.tts_provider.strip().lower()
+        if not tts_provider:
+            raise ProviderError(
+                ErrorCode.TTS_FAILED,
+                "TTS_PROVIDER not configured. Set TTS_PROVIDER=azure in .env",
+                retryable=False,
+            )
+
+        if tts_provider == "azure":
             from .tts_azure import AzureTTS
 
             api_key = self.settings.azure_speech_key.strip()
@@ -80,8 +98,8 @@ class ProviderFactory:
             )
 
         raise ProviderError(
-            ErrorCode.INTERNAL,
-            "Real TTS providers not yet implemented",
+            ErrorCode.TTS_FAILED,
+            f"Unknown TTS provider: {tts_provider}",
             retryable=False,
         )
 
@@ -97,7 +115,16 @@ class ProviderFactory:
             else:
                 return ScriptedLLM()
 
-        if self.settings.llm_provider.strip().lower() == "deepseek":
+        # Real mode
+        llm_provider = self.settings.llm_provider.strip().lower()
+        if not llm_provider:
+            raise ProviderError(
+                ErrorCode.LLM_FAILED,
+                "LLM_PROVIDER not configured. Set LLM_PROVIDER=deepseek in .env",
+                retryable=False,
+            )
+
+        if llm_provider == "deepseek":
             api_key = self.settings.deepseek_api_key.strip()
             if not api_key:
                 raise ProviderError(
@@ -112,8 +139,8 @@ class ProviderFactory:
             )
 
         raise ProviderError(
-            ErrorCode.INTERNAL,
-            "Real LLM providers not yet implemented",
+            ErrorCode.LLM_FAILED,
+            f"Unknown LLM provider: {llm_provider}",
             retryable=False,
         )
 
@@ -122,14 +149,23 @@ class ProviderFactory:
         if self.settings.provider_mode == "mock":
             return HashEmbedder()
 
-        if self.settings.embed_provider.strip().lower() == "ollama":
+        # Real mode
+        embed_provider = self.settings.embed_provider.strip().lower()
+        if not embed_provider:
+            raise ProviderError(
+                ErrorCode.EMBED_FAILED,
+                "EMBED_PROVIDER not configured. Set EMBED_PROVIDER=ollama in .env",
+                retryable=False,
+            )
+
+        if embed_provider == "ollama":
             return OllamaEmbedder(
                 host=self.settings.ollama_host.strip() or "http://localhost:11434",
                 model=self.settings.embed_model.strip() or "bge-m3",
             )
 
         raise ProviderError(
-            ErrorCode.INTERNAL,
-            "Real embedders not yet implemented",
+            ErrorCode.EMBED_FAILED,
+            f"Unknown embedder provider: {embed_provider}",
             retryable=False,
         )

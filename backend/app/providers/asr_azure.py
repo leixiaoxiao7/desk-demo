@@ -70,6 +70,18 @@ class AzureASR:
                 "Azure Speech request failed",
                 retryable=True,
             ) from None
+
+        # Fallback: if en-HK is rejected, retry with en-US
+        if lang == "en" and locale == "en-HK" and response.status_code == 400:
+            try:
+                payload = response.json()
+                if isinstance(payload, dict) and "error" in payload:
+                    # Azure rejected en-HK; try en-US
+                    locale = "en-US"
+                    response = await self._post(wav, locale)
+            except Exception:
+                pass  # Use original response if fallback fails
+
         _raise_for_status(response, ErrorCode.ASR_FAILED)
         text, confidence = _parse_transcript(response)
         provider_ms = int((time.perf_counter() - started) * 1000)

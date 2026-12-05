@@ -104,24 +104,24 @@ class TestProviderFactory:
         assert "AZURE_SPEECH_KEY" in exc_info.value.message or "未配置" in exc_info.value.message
 
     def test_create_llm_real_raises(self):
-        """Unknown real LLM providers are not implemented."""
+        """Real LLM requires LLM_PROVIDER to be configured."""
         settings = Settings(provider_mode="real", llm_provider="")
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
             factory.create_llm()
 
-        assert "not yet implemented" in exc_info.value.message
+        assert "not configured" in exc_info.value.message
 
     def test_create_embedder_real_raises(self):
-        """Unknown real embedders are not implemented."""
+        """Real embedder requires EMBED_PROVIDER to be configured."""
         settings = Settings(provider_mode="real", embed_provider="")
         factory = ProviderFactory(settings)
 
         with pytest.raises(ProviderError) as exc_info:
             factory.create_embedder()
 
-        assert "not yet implemented" in exc_info.value.message
+        assert "not configured" in exc_info.value.message
 
     def test_mock_mode_ignores_real_providers(self):
         """PROVIDER_MODE=mock returns mocks even when real providers are configured."""
@@ -209,8 +209,10 @@ class TestDeps:
         assert deps1.llm is not None
         assert deps1.embedder is not None
 
-        # Should be mock implementations (default PROVIDER_MODE=mock)
+        # Should be mock implementations (default PROVIDER_MODE=mock).
+        # Runtime deps use the demo LLM so live mock turns can answer arbitrary
+        # input (ScriptedLLM with no script would raise "No more scripted rounds").
         assert isinstance(deps1.asr, MockASR)
         assert isinstance(deps1.tts, MockTTS)
-        assert isinstance(deps1.llm, ScriptedLLM)
+        assert isinstance(deps1.llm, DemoMockLLM)
         assert isinstance(deps1.embedder, HashEmbedder)

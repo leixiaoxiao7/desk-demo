@@ -258,16 +258,15 @@ class TestDemoMockLLM:
         assert len(combined_text) > 0
 
     @pytest.mark.asyncio
-    async def test_second_round(self):
-        """Should give generic response in second round."""
+    async def test_after_tool_round(self):
+        """Should give generic response on the round after tool results."""
         llm = DemoMockLLM()
-        messages = [Message(role="user", content="test")]
+        messages = [
+            Message(role="user", content="test"),
+            Message(role="assistant", content="", tool_calls=[]),
+            Message(role="tool", content="{}", tool_call_id="call_1"),
+        ]
 
-        # First round
-        async for _ in llm.stream(messages, []):
-            pass
-
-        # Second round
         events = []
         async for event in llm.stream(messages, []):
             events.append(event)
@@ -275,6 +274,27 @@ class TestDemoMockLLM:
         text_events = [e for e in events if isinstance(e, TextDelta)]
         combined_text = "".join(e.text for e in text_events)
         assert "anything else" in combined_text.lower()
+
+    @pytest.mark.asyncio
+    async def test_stateless_per_turn(self):
+        """Should answer fresh input identically on every turn.
+
+        The old process-global round counter made the second turn of a
+        session reply "Got it." regardless of input.
+        """
+        llm = DemoMockLLM()
+        first_events = []
+        async for event in llm.stream([Message(role="user", content="hello")], []):
+            first_events.append(event)
+
+        second_events = []
+        async for event in llm.stream([Message(role="user", content="hello")], []):
+            second_events.append(event)
+
+        first_text = "".join(e.text for e in first_events if isinstance(e, TextDelta))
+        second_text = "".join(e.text for e in second_events if isinstance(e, TextDelta))
+        assert first_text == second_text
+        assert "anything else" not in second_text.lower()
 
 
 class TestHashEmbedder:
