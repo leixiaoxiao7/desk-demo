@@ -32,12 +32,13 @@ class SkillSpec(BaseModel):
     sop: str  # Body content after frontmatter
 
 
-def load_skills(skills_dir: Path, tool_registry: set[str] | None = None) -> dict[str, SkillSpec]:
+def load_skills(skills_dir: Path, tool_registry: set[str] | None = None, enable_reschedule: bool = False) -> dict[str, SkillSpec]:
     """Load and validate all skill files.
 
     Args:
         skills_dir: Directory containing skill .md files
         tool_registry: Set of valid tool names (if None, skip tool validation)
+        enable_reschedule: If True, add reschedule tools to manage_appointment skill
 
     Returns:
         Dict mapping skill name to SkillSpec
@@ -78,6 +79,13 @@ def load_skills(skills_dir: Path, tool_registry: set[str] | None = None) -> dict
         # Auto-append decline tool (deduplicated)
         if "decline" not in skill.tools:
             skill.tools.append("decline")
+
+        # Conditionally add reschedule tools to manage_appointment
+        if enable_reschedule and skill.name == "manage_appointment":
+            if "find_available_slots" not in skill.tools:
+                skill.tools.append("find_available_slots")
+            if "propose_reschedule" not in skill.tools:
+                skill.tools.append("propose_reschedule")
 
         # Validate tools if registry provided
         if tool_registry is not None:
@@ -191,16 +199,17 @@ class SkillRegistry:
         return self._skills
 
     @classmethod
-    def load_from_dir(cls, skills_dir: Path, tool_registry: set[str] | None = None) -> "SkillRegistry":
+    def load_from_dir(cls, skills_dir: Path, tool_registry: set[str] | None = None, enable_reschedule: bool = False) -> "SkillRegistry":
         """Load skills from directory.
 
         Args:
             skills_dir: Directory containing skill .md files
             tool_registry: Set of valid tool names (if None, skip tool validation)
+            enable_reschedule: If True, add reschedule tools to manage_appointment skill
 
         Returns:
             SkillRegistry
         """
-        skills = load_skills(skills_dir, tool_registry)
+        skills = load_skills(skills_dir, tool_registry, enable_reschedule)
         return cls(skills)
 

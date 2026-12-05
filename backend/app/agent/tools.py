@@ -846,9 +846,136 @@ class ToolRegistry:
         }
 
     async def _propose_reschedule(self, args: dict, turn, deps) -> dict:
-        """Propose a reschedule action (disabled in P1)."""
+        """Propose a reschedule action."""
         from app.protocol.errors import DomainError
-        raise DomainError("TOOL_FAILED", "Reschedule is disabled (P1)")
+        from app.protocol.views import ActionView, ActionLine
+        from datetime import datetime
+        from app.voice.normalize import to_digits
+
+        # Check if reschedule is enabled
+        settings = getattr(deps, "settings", None)
+        if settings and not settings.enable_reschedule:
+            raise DomainError("TOOL_FAILED", "Reschedule is disabled (P1)")
+
+        # Get args
+        ref = args.get("ref", "")
+        new_slot_start = args.get("new_slot_start", "")
+        doctor_name = args.get("doctor")
+        phone = args.get("phone")
+
+        # Get appointment
+        repo = getattr(deps, "repo", None)
+        if not repo:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Repository not available")
+
+        appointment = await repo.execute(
+            "SELECT * FROM appointments WHERE ref = ? AND status = 'booked'",
+            (ref,),
+            fetch_one=True
+        )
+        if not appointment:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Verify phone if provided
+        if phone:
+            phone_digits = to_digits(phone)
+            if phone_digits != appointment.get("phone", ""):
+                raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Determine target doctor
+        clinic_data = getattr(deps, "clinic_data", {})
+        if doctor_name:
+            # Map doctor name to doctor_id (same logic as _propose_booking)
+            doctor_id = None
+            doctor_name_folded = doctor_name.casefold().replace(" ", "")
+            for doc in clinic_data.get("doctors", []):
+                if doctor_name_folded == str(doc.get("id", "")).casefold():
+                    doctor_id = doc.get("id")
+                    break
+            if not doctor_id:
+                for doc in clinic_data.get("doctors", []):
+                    doc_names = [doc.get("name", {}).get("yue", ""), doc.get("name", {}).get("en", ""), doc.get("name", {}).get("zh", "")]
+                    doc_names.extend(doc.get("aliases", []))
+                    if any(doctor_name_folded in str(n).casefold().replace(" ", "") for n in doc_names if n):
+                        doctor_id = doc.get("id")
+                        break
+
+            if not doctor_id:
+                raise DomainError("TOOL_ARGS_INVALID", f"Unknown doctor: {doctor_name}")
+        else:
+            # Use existing doctor
+            doctor_id = appointment.get("doctor_id")
+
+        # Get doctor, branch, service details for display
+        doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == doctor_id), None)
+        if not doctor:
+            raise DomainError("TOOL_ARGS_INVALID", f"Doctor not found: {doctor_id}")
+
+        branch_id = doctor.get("branch", "")
+        branch = next((b for b in clinic_data.get("branches", []) if b.get("id") == branch_id), None)
+
+        lang = self._reply_lang(turn)
+        doctor_display = doctor.get("name", {}).get(lang, doctor_id)
+        branch_display = branch.get("name", {}).get(lang, branch_id) if branch else branch_id
+
+        # Get old and new datetime strings
+        old_start = appointment.get("start", "")
+        old_date_str, old_time_str = self._split_slot_start(old_start)
+        new_date_str, new_time_str = self._split_slot_start(new_slot_start)
+
+        # Build view
+        lines = []
+        lines.append(ActionLine(label="预约编号" if lang == "zh" else ("預約編號" if lang == "yue" else "Reference"), value=ref))
+        lines.append(ActionLine(label="原时间" if lang == "zh" else ("原時間" if lang == "yue" else "Original time"), value=f"{old_date_str} {old_time_str}"))
+        lines.append(ActionLine(label="新时间" if lang == "zh" else ("新時間" if lang == "yue" else "New time"), value=f"{new_date_str} {new_time_str}"))
+        lines.append(ActionLine(label="医生" if lang == "zh" else ("醫生" if lang == "yue" else "Doctor"), value=doctor_display))
+        lines.append(ActionLine(label="分店" if lang == "zh" else ("分店" if lang == "yue" else "Branch"), value=branch_display))
+
+        title = "改期確認" if lang == "yue" else ("改期确认" if lang == "zh" else "Reschedule")
+        view = self._new_view("reschedule", title, lines)
+
+        # Build payload
+        payload = {
+            "ref": ref,
+            "doctor_id": doctor_id,
+            "branch_id": branch_id,
+            "service_id": appointment.get("service_id"),
+            "start": new_slot_start,
+            "old_start": old_start,
+            "patient_name": appointment.get("patient_name"),
+            "phone": appointment.get("phone"),
+            "patient_id": appointment.get("patient_id"),
+            "relation": appointment.get("relation"),
+        }
+
+        # Propose via action_service
+        action_service = getattr(deps, "action_service", None)
+        if not action_service:
+            raise DomainError("TOOL_FAILED", "Action service not available")
+
+        pending = await action_service.propose(turn.session, "reschedule", payload, view)
+        self._fill_view(pending)
+
+        # Emit action_proposed event
+        await turn.emit("action_proposed", {"action": pending.view.model_dump()})
+
+        # Build vars for readback template
+        vars_dict = {
+            "ref": ref,
+            "old_date": old_date_str,
+            "old_time": old_time_str,
+            "date": new_date_str,
+            "time": new_time_str,
+            "doctor_name": doctor_display,
+            "branch_name": branch_display,
+        }
+
+        return {
+            "tool": "propose_reschedule",
+            "action_id": pending.action_id,
+            "kind": "reschedule",
+            "vars": vars_dict,
+        }
 
     async def _propose_cancellation(self, args: dict, turn, deps) -> dict:
         """Propose a cancellation action."""
@@ -974,6 +1101,7 @@ class ToolRegistry:
             "preferred_call": preferred_call,
             "phone": phone,
             "consent_memory": consent_memory,
+            "changed_from_heard": resolution.changed_from_heard,
         }
 
         # Build view

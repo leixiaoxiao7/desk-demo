@@ -108,6 +108,24 @@ class ActionService:
         if not session.patient_id:
             raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Must be identified to forget")
 
+    def _validate_reschedule_propose(self, session: SessionContext, payload: dict[str, Any]) -> None:
+        """Validate reschedule proposal."""
+        ref = payload.get("ref")
+        start = payload.get("start")
+        old_start = payload.get("old_start")
+        doctor_id = payload.get("doctor_id")
+
+        if not ref or not start or not old_start or not doctor_id:
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing ref, start, old_start, or doctor_id")
+
+        # Rule 9: slot must be in session.offered_slots
+        slot_key = (doctor_id, start)
+        if slot_key not in session.offered_slots:
+            raise DomainError(
+                ErrorCode.SLOT_NOT_OFFERED,
+                f"Slot {doctor_id} at {start} was not offered in this session",
+            )
+
     async def propose(
         self, session: SessionContext, kind: ActionKind, payload: dict[str, Any], view: ActionView
     ) -> PendingAction:
@@ -125,9 +143,7 @@ class ActionService:
         elif kind == "forget":
             self._validate_forget_propose(session, payload)
         elif kind == "reschedule":
-            # T26 owns reschedule; for now just validate basic structure
-            if not payload.get("ref") or not payload.get("start"):
-                raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing ref or start")
+            self._validate_reschedule_propose(session, payload)
 
         now_dt = clock.now()
         payload_hash = compute_payload_hash(payload)
@@ -214,8 +230,7 @@ class ActionService:
             elif pending.kind == "forget":
                 await self._execute_forget(session, pending, now_dt)
             elif pending.kind == "reschedule":
-                # T26 not implemented yet
-                raise DomainError(ErrorCode.TOOL_FAILED, "Reschedule not implemented in P0")
+                await self._execute_reschedule(session, pending, now_dt)
 
             result = {"ok": True, "kind": pending.kind, "view": pending.view.model_dump()}
             pending.status = "executed"
@@ -316,6 +331,39 @@ class ActionService:
             (now_dt.isoformat(), ref),
         )
 
+    async def _execute_reschedule(self, session: SessionContext, action: PendingAction, now_dt: datetime) -> None:
+        """Execute reschedule action."""
+        payload = action.payload
+        ref = payload["ref"]
+        new_start = payload["start"]
+        new_doctor_id = payload["doctor_id"]
+
+        # Get appointment
+        appt = await self.repo.execute(
+            "SELECT * FROM appointments WHERE ref = ? AND status = 'booked'", (ref,), fetch_one=True
+        )
+
+        if not appt:
+            raise DomainError(ErrorCode.APPOINTMENT_NOT_FOUND, "Appointment not found")
+
+        # Check cutoff (same as cancel - 2 hours before the ORIGINAL start time)
+        old_start_dt = datetime.fromisoformat(appt["start"]).replace(tzinfo=clock.TIMEZONE)
+        cutoff_minutes = self.clinic_data.get("group", {}).get("cancel_cutoff_minutes", 120)
+        if now_dt + timedelta(minutes=cutoff_minutes) >= old_start_dt:
+            raise DomainError(ErrorCode.CANCEL_TOO_LATE, "Too late to reschedule (less than 2 hours before)")
+
+        # Verify new slot is still available (excluding this appointment's current slot)
+        booked = await self.repo.get_booked_slots()
+        # Remove the current slot from booked set (since we're moving this appointment)
+        current_slot = (appt["doctor_id"], appt["start"])
+        booked_filtered = set(booked) - {current_slot}
+
+        if (new_doctor_id, new_start) in booked_filtered:
+            raise DomainError(ErrorCode.SLOT_TAKEN, f"Slot {new_doctor_id} at {new_start} is now taken")
+
+        # Update appointment
+        await self.repo.update_appointment_schedule(ref, new_doctor_id, new_start, now_dt.isoformat())
+
     async def _execute_profile_update(
         self, session: SessionContext, action: PendingAction, now_dt: datetime
     ) -> None:
@@ -353,13 +401,16 @@ class ActionService:
         surname_zh = self._extract_surname_zh(name_zh)
         surname_en = self._extract_surname_en(name_en)
 
+        # Set needs_name_review if name was changed from heard
+        needs_name_review = 1 if payload.get("changed_from_heard") else 0
+
         # Upsert patient
         await self.repo.execute(
             """
             INSERT INTO patients (patient_id, phone, name_zh, name_en, surname_zh, surname_en,
                                   preferred_call, spelling_note, reading_aliases, lang_pref,
-                                  consent_memory, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                  consent_memory, needs_name_review, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(patient_id) DO UPDATE SET
                 name_zh = excluded.name_zh,
                 name_en = excluded.name_en,
@@ -370,6 +421,7 @@ class ActionService:
                 reading_aliases = excluded.reading_aliases,
                 lang_pref = excluded.lang_pref,
                 consent_memory = excluded.consent_memory,
+                needs_name_review = excluded.needs_name_review,
                 updated_at = excluded.updated_at
             """,
             (
@@ -384,6 +436,7 @@ class ActionService:
                 json.dumps(payload.get("reading_aliases", {}), ensure_ascii=False),
                 None,  # lang_pref set by language detection
                 1 if payload.get("consent_memory") else 0,
+                needs_name_review,
                 now_dt.isoformat(),
                 now_dt.isoformat(),
             ),
@@ -405,18 +458,22 @@ class ActionService:
         name_zh = payload.get("name")
         name_en = payload.get("name_en")
 
+        # Set needs_name_review if name was changed from heard
+        needs_name_review = 1 if payload.get("changed_from_heard") else 0
+
         # Upsert family member with proxy_confirmed_at set to now
         await self.repo.execute(
             """
             INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
-                                        spelling_note, reading_aliases, proxy_confirmed_at,
-                                        created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        spelling_note, reading_aliases, needs_name_review,
+                                        proxy_confirmed_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(member_id) DO UPDATE SET
                 name_zh = excluded.name_zh,
                 name_en = excluded.name_en,
                 spelling_note = excluded.spelling_note,
                 reading_aliases = excluded.reading_aliases,
+                needs_name_review = excluded.needs_name_review,
                 proxy_confirmed_at = excluded.proxy_confirmed_at,
                 updated_at = excluded.updated_at
             """,
@@ -428,6 +485,7 @@ class ActionService:
                 name_en,
                 payload.get("spelling_note"),
                 json.dumps(payload.get("reading_aliases", {}), ensure_ascii=False),
+                needs_name_review,
                 now_dt.isoformat(),  # proxy_confirmed_at set on confirm
                 now_dt.isoformat(),
                 now_dt.isoformat(),

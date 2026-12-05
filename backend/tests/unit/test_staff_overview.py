@@ -22,6 +22,14 @@ async def test_staff_overview_uses_nested_clinic_names(monkeypatch):
                 }
             ]
 
+        async def execute(self, sql, params=None, fetch_one=False, fetch_all=False):
+            # Return empty list for names_to_review queries
+            if fetch_all:
+                return []
+            if fetch_one:
+                return None
+            return None
+
     class Deps:
         repo = Repo()
         clinic_data = {

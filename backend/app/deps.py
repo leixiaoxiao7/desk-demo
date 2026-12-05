@@ -124,7 +124,9 @@ def get_deps() -> Deps:
 
         # Load skills
         skills_dir = Path(__file__).parent.parent / "skills"
-        skill_registry = SkillRegistry.load_from_dir(skills_dir) if skills_dir.exists() else SkillRegistry({})
+        skill_registry = SkillRegistry.load_from_dir(
+            skills_dir, enable_reschedule=settings.enable_reschedule
+        ) if skills_dir.exists() else SkillRegistry({})
 
         # Create router (needs skills dict). Router.route is synchronous and
         # expects a sync single-text embed(text) -> vector, so wrap the async

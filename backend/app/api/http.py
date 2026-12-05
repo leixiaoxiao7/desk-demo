@@ -182,12 +182,13 @@ async def get_latest_eval() -> dict[str, Any]:
 
 @router.get("/api/staff/overview")
 async def get_staff_overview() -> dict[str, Any]:
-    """Get staff overview: handoffs and today's assistant appointments per §13.6.
+    """Get staff overview: handoffs, appointments, and names to review per §13.6.
 
     Returns:
         {
             handoffs: [{id, reason, transcript_excerpt, created_at, status}],
-            appointments_today: [{ref, patient_name, phone_last4, doctor_name, start_time, service_name}]
+            appointments_today: [{ref, patient_name, phone_last4, doctor_name, start_time, service_name}],
+            names_to_review: [{patient_id, name, phone_last4}]
         }
     """
     from app.deps import get_deps
@@ -235,10 +236,82 @@ async def get_staff_overview() -> dict[str, Any]:
             "service_name": service_name,
         })
 
+    # Get names to review from patients and family_members
+    names_to_review = []
+
+    # Patients needing review
+    patients_to_review = await deps.repo.execute(
+        "SELECT patient_id, name_zh, phone FROM patients WHERE needs_name_review = 1",
+        fetch_all=True
+    )
+    for patient in patients_to_review:
+        phone = patient.get("phone", "")
+        phone_last4 = phone[-4:] if len(phone) >= 4 else phone
+        names_to_review.append({
+            "patient_id": patient["patient_id"],
+            "name": patient.get("name_zh", ""),
+            "phone_last4": phone_last4,
+        })
+
+    # Family members needing review
+    family_to_review = await deps.repo.execute(
+        """SELECT fm.member_id as patient_id, fm.name_zh, p.phone
+           FROM family_members fm
+           JOIN patients p ON fm.patient_id = p.patient_id
+           WHERE fm.needs_name_review = 1""",
+        fetch_all=True
+    )
+    for member in family_to_review:
+        phone = member.get("phone", "")
+        phone_last4 = phone[-4:] if len(phone) >= 4 else phone
+        names_to_review.append({
+            "patient_id": member["patient_id"],
+            "name": member.get("name_zh", ""),
+            "phone_last4": phone_last4,
+        })
+
     return {
         "handoffs": handoffs,
         "appointments_today": appointments_today,
+        "names_to_review": names_to_review,
     }
+
+
+@router.patch("/api/staff/handoffs/{handoff_id}")
+async def update_handoff_status(handoff_id: str, body: dict[str, str]) -> dict[str, Any]:
+    """Update handoff status.
+
+    Args:
+        handoff_id: Handoff ID
+        body: {"status": "open" | "resolved"}
+
+    Returns:
+        {"ok": true}
+
+    Raises:
+        HTTPException: 400 if invalid status, 404 if handoff not found
+    """
+    from app.deps import get_deps
+
+    status = body.get("status")
+    if status not in ("open", "resolved"):
+        raise HTTPException(status_code=400, detail="Invalid status")
+
+    deps = get_deps()
+
+    # Check if handoff exists
+    handoff = await deps.repo.execute(
+        "SELECT id FROM handoffs WHERE id = ?",
+        (handoff_id,),
+        fetch_one=True
+    )
+    if not handoff:
+        raise HTTPException(status_code=404, detail="Handoff not found")
+
+    # Update status
+    await deps.repo.update_handoff_status(handoff_id, status)
+
+    return {"ok": True}
 
 
 @router.get("/api/kb")

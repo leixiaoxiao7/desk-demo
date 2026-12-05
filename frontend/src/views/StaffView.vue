@@ -27,6 +27,7 @@
               <th>Excerpt</th>
               <th>Created</th>
               <th>Status</th>
+              <th>Action</th>
             </tr>
           </thead>
           <tbody>
@@ -37,6 +38,15 @@
               <td>{{ formatDate(handoff.created_at) }}</td>
               <td>
                 <span class="status-badge" :class="handoff.status">{{ handoff.status }}</span>
+              </td>
+              <td>
+                <button
+                  v-if="handoff.status === 'open'"
+                  @click="resolveHandoff(handoff.id)"
+                  class="btn-resolve"
+                >
+                  Resolve
+                </button>
               </td>
             </tr>
           </tbody>
@@ -72,6 +82,30 @@
           </tbody>
         </table>
       </section>
+
+      <!-- Names to Review -->
+      <section class="data-section">
+        <h2>Names to Review</h2>
+        <div v-if="data.names_to_review.length === 0" class="empty-state">
+          No names pending review
+        </div>
+        <table v-else>
+          <thead>
+            <tr>
+              <th>Patient ID</th>
+              <th>Name</th>
+              <th>Phone (last 4)</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="name in data.names_to_review" :key="name.patient_id">
+              <td class="mono">{{ name.patient_id }}</td>
+              <td>{{ name.name }}</td>
+              <td class="mono">****{{ name.phone_last4 }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </section>
     </div>
   </div>
 </template>
@@ -96,9 +130,16 @@ interface Appointment {
   service_name: string;
 }
 
+interface NameToReview {
+  patient_id: string;
+  name: string;
+  phone_last4: string;
+}
+
 interface StaffOverview {
   handoffs: Handoff[];
   appointments_today: Appointment[];
+  names_to_review: NameToReview[];
 }
 
 const loading = ref(false);
@@ -106,6 +147,7 @@ const error = ref("");
 const data = ref<StaffOverview>({
   handoffs: [],
   appointments_today: [],
+  names_to_review: [],
 });
 
 async function fetchData() {
@@ -145,6 +187,26 @@ function formatTime(isoString: string): string {
     hour: "2-digit",
     minute: "2-digit",
   });
+}
+
+async function resolveHandoff(handoffId: string) {
+  try {
+    const response = await fetch(`/api/staff/handoffs/${handoffId}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ status: "resolved" }),
+    });
+
+    if (!response.ok) {
+      throw new Error(`Failed to resolve handoff: ${response.statusText}`);
+    }
+
+    // Refresh data to show updated status
+    await fetchData();
+  } catch (err: any) {
+    error.value = err.message || "Failed to resolve handoff";
+    console.error("Resolve handoff error:", err);
+  }
 }
 
 onMounted(() => {
@@ -209,6 +271,21 @@ onMounted(() => {
 
 .btn-back:hover {
   background: #e2e8f0;
+}
+
+.btn-resolve {
+  padding: 0.4rem 0.8rem;
+  font-size: 0.875rem;
+  background: #10b981;
+  color: white;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: background 0.2s;
+}
+
+.btn-resolve:hover {
+  background: #059669;
 }
 
 .error-message {

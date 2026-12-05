@@ -34,6 +34,7 @@ class Repository:
               reading_aliases TEXT NOT NULL DEFAULT '{}',
               lang_pref TEXT,
               consent_memory INTEGER NOT NULL DEFAULT 0,
+              needs_name_review INTEGER NOT NULL DEFAULT 0,
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
             );
@@ -46,6 +47,7 @@ class Repository:
               name_en TEXT,
               spelling_note TEXT,
               reading_aliases TEXT NOT NULL DEFAULT '{}',
+              needs_name_review INTEGER NOT NULL DEFAULT 0,
               proxy_confirmed_at TEXT,
               created_at TEXT NOT NULL,
               updated_at TEXT NOT NULL
@@ -103,6 +105,17 @@ class Repository:
               created_at TEXT NOT NULL
             );
         """)
+
+        # Migrate existing DBs: add needs_name_review column if missing
+        try:
+            await self.execute("ALTER TABLE patients ADD COLUMN needs_name_review INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
+        try:
+            await self.execute("ALTER TABLE family_members ADD COLUMN needs_name_review INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
 
     def _get_connection(self) -> sqlite3.Connection:
         """Get or create connection (not thread-safe, use _lock)."""
@@ -289,6 +302,20 @@ class Repository:
             "SELECT doctor_id, start FROM appointments WHERE status = 'booked'", fetch_all=True
         )
         return [(r["doctor_id"], r["start"]) for r in rows]
+
+    async def update_appointment_schedule(self, ref: str, doctor_id: str, start: str, updated_at: str) -> None:
+        """Update appointment doctor and start time (for reschedule)."""
+        await self.execute(
+            "UPDATE appointments SET doctor_id = ?, start = ?, updated_at = ? WHERE ref = ? AND status = 'booked'",
+            (doctor_id, start, updated_at, ref),
+        )
+
+    async def update_handoff_status(self, handoff_id: str, status: str) -> None:
+        """Update handoff status."""
+        await self.execute(
+            "UPDATE handoffs SET status = ? WHERE id = ?",
+            (status, handoff_id),
+        )
 
     async def insert_handoff(
         self,
