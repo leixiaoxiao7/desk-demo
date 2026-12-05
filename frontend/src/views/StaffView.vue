@@ -6,7 +6,7 @@
         <button @click="fetchData" :disabled="loading" class="btn-refresh">
           {{ loading ? "Loading..." : "Refresh" }}
         </button>
-        <a href="#/" class="btn-back">← Back to Desk</a>
+        <a href="#/desk" class="btn-back">← Back to Desk</a>
       </div>
     </div>
 

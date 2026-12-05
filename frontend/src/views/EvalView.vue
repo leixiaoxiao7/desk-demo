@@ -3,7 +3,7 @@
     <div class="header">
       <h1>Evaluation Results</h1>
       <div class="nav">
-        <a href="#/">&larr; Back to Desk</a>
+        <a href="#/desk">&larr; Back to Desk</a>
         <button @click="refresh" :disabled="loading">Refresh</button>
       </div>
     </div>
@@ -530,7 +530,8 @@ onMounted(() => {
 .eval-view {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  height: 100%;
+  min-height: 0;
   background: #f5f5f5;
 }
 
