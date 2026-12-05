@@ -81,7 +81,7 @@ def summarize_attribution(results: list[dict]) -> dict[Layer, int]:
     """Count failures by layer."""
     counts: dict[Layer, int] = {"L1": 0, "L2": 0, "L3": 0, "L4": 0}
     for r in results:
-        if not r.get("passed") and "attribution" in r:
+        if not r.get("passed") and r.get("attribution"):
             layer = r["attribution"]["layer"]
             counts[layer] += 1
     return counts
