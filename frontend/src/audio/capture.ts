@@ -3,7 +3,8 @@
  * Downsamples to 16 kHz PCM16 and sends binary frames via WebSocket.
  */
 
-import { getWSClient } from "../state/session";
+import { getWSClient, getState } from "../state/session";
+import { VadController } from "./vad";
 
 class AudioCapture {
   private audioContext: AudioContext | null = null;
@@ -15,6 +16,11 @@ class AudioCapture {
   private turnNo = 0;
   private _isRecording = false;
   private stopRequested = false;
+
+  // VAD controller (enabled when server capability is on)
+  private vadController: VadController | null = null;
+  private vadEnabled = false;
+  private vadAutoSendScheduled = false;
 
   get isRecording(): boolean {
     return this._isRecording;
@@ -72,14 +78,52 @@ class AudioCapture {
 
     this.turnNo = turnNo;
     this.seq = 0;
-    this._isRecording = true;
 
-    // Tell the server before any frames, so they are not dropped as NOT_RECORDING
-    const wsClient = getWSClient();
-    wsClient.send("audio_start", {
-      format: "pcm16",
-      sample_rate: 16000,
-    });
+    // Check if VAD is enabled from server capability
+    const state = getState();
+    this.vadEnabled = state.helloAck.capabilities?.barge_in_vad || false;
+
+    if (this.vadEnabled) {
+      // VAD mode: start capturing but wait for speech detection
+      this._isRecording = true;
+      this.vadAutoSendScheduled = false;
+
+      // Initialize VAD controller
+      this.vadController = new VadController({
+        onSpeechStart: (preRoll) => {
+          console.log("[Capture] VAD speech start");
+          // Send audio_start with pre-roll
+          const wsClient = getWSClient();
+          const preRollB64 = this.arrayBufferToBase64(preRoll);
+          wsClient.send("audio_start", {
+            format: "pcm16",
+            sample_rate: 16000,
+            pre_roll_b64: preRollB64,
+          });
+        },
+        onSpeechEnd: () => {
+          console.log("[Capture] VAD speech end");
+          // Auto-send audio_end after 700 ms silence
+          if (this._isRecording && !this.vadAutoSendScheduled) {
+            this.vadAutoSendScheduled = true;
+            this.stopRecording();
+          }
+        },
+        onBargeIn: () => {
+          console.log("[Capture] VAD barge-in detected");
+          const wsClient = getWSClient();
+          wsClient.send("barge_in", { turn_no: this.turnNo });
+        },
+      });
+    } else {
+      // Push-to-talk mode: send audio_start immediately
+      this._isRecording = true;
+      const wsClient = getWSClient();
+      wsClient.send("audio_start", {
+        format: "pcm16",
+        sample_rate: 16000,
+      });
+    }
 
     this.workletNode = new AudioWorkletNode(
       this.audioContext,
@@ -90,6 +134,13 @@ class AudioCapture {
       if (!this._isRecording) return;
 
       const pcm16Buffer = event.data as ArrayBuffer;
+
+      // VAD mode: process frame through VAD
+      if (this.vadEnabled && this.vadController) {
+        this.vadController.processFrame(pcm16Buffer);
+      }
+
+      // Always send frames to server (whether VAD or push-to-talk)
       this.sendFrame(pcm16Buffer);
       this.seq++;
     };
@@ -103,7 +154,7 @@ class AudioCapture {
     this.workletNode.connect(this.silentGain);
     this.silentGain.connect(this.audioContext.destination);
 
-    console.log(`[Capture] Recording started (turn ${this.turnNo})`);
+    console.log(`[Capture] Recording started (turn ${this.turnNo}, VAD: ${this.vadEnabled})`);
 
     if (this.stopRequested) {
       this.stopRecording();
@@ -135,6 +186,12 @@ class AudioCapture {
     this.stopRequested = false;
     this._isRecording = false;
     this.teardownGraph();
+
+    // Reset VAD
+    if (this.vadController) {
+      this.vadController.reset();
+      this.vadController = null;
+    }
 
     const wsClient = getWSClient();
     wsClient.send("audio_cancel", {});
@@ -173,6 +230,24 @@ class AudioCapture {
     const wsClient = getWSClient();
     // Send binary frame: kind=1 (client audio), not last chunk
     wsClient.sendBinary(this.turnNo, this.seq, pcm16Buffer, false);
+  }
+
+  private arrayBufferToBase64(buffer: ArrayBuffer): string {
+    const bytes = new Uint8Array(buffer);
+    let binary = "";
+    for (let i = 0; i < bytes.byteLength; i++) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+
+  /**
+   * Update VAD playback state (called when assistant starts/stops speaking).
+   */
+  setPlaybackState(playing: boolean): void {
+    if (this.vadController) {
+      this.vadController.setPlaybackState(playing);
+    }
   }
 }
 

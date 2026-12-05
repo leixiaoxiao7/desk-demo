@@ -5,6 +5,7 @@
 
 import { getWSClient, sendPlaybackDone } from "../state/session";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
+import audioCapture from "./capture";
 
 interface QueuedAudio {
   turnNo: number;
@@ -125,6 +126,9 @@ class AudioPlayer {
     if (entries.length === 0) {
       this.isPlaying = false;
 
+      // Notify VAD: playback stopped
+      audioCapture.setPlaybackState(false);
+
       // Send playback_done if we finished a turn
       if (this.currentTurnNo !== null && this.playbackStartTime !== null) {
         const firstAudioMs = Date.now() - this.playbackStartTime;
@@ -147,6 +151,9 @@ class AudioPlayer {
       this.currentTurnNo = audio.turnNo;
       this.playbackStartTime = Date.now();
       this.interrupted = false;
+
+      // Notify VAD: playback started
+      audioCapture.setPlaybackState(true);
     }
 
     // Belt and braces: if the context is still suspended (no gesture
@@ -175,6 +182,9 @@ class AudioPlayer {
 
   stop(): void {
     console.log("[Player] Stop (barge-in)");
+
+    // Notify VAD: playback stopped
+    audioCapture.setPlaybackState(false);
 
     // Stop current playback
     if (this.currentSource) {

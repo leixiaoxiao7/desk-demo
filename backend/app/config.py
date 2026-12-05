@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     enable_voice_confirm: bool = Field(default=False, alias="ENABLE_VOICE_CONFIRM")
     enable_vad: bool = Field(default=False, alias="ENABLE_VAD")
     enable_filler: bool = Field(default=False, alias="ENABLE_FILLER")
+    enable_barge_in_vad: bool = Field(default=False, alias="ENABLE_BARGE_IN_VAD")
 
     # Mock provider settings
     mock_asr_text: str = Field(default="你好", alias="MOCK_ASR_TEXT")

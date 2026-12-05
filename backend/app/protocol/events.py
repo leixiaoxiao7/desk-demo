@@ -66,6 +66,7 @@ class AudioStartPayload(BaseModel):
 
     format: Literal["pcm16"] = "pcm16"
     sample_rate: int = 16000
+    pre_roll_b64: str | None = None  # Base64-encoded pre-roll audio for VAD mode
 
 
 class AudioEndPayload(BaseModel):
@@ -127,6 +128,7 @@ class HelloAckPayload(BaseModel):
     server_version: str
     providers: dict[str, str]
     langgraph: bool
+    capabilities: dict[str, bool] = Field(default_factory=dict)  # Feature flags
 
 
 class StatePayload(BaseModel):

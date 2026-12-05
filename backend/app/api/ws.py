@@ -208,6 +208,9 @@ async def websocket_endpoint(websocket: WebSocket):
                                     "memory": "mock",
                                 },
                                 "langgraph": settings.use_langgraph,
+                                "capabilities": {
+                                    "barge_in_vad": settings.enable_barge_in_vad,
+                                },
                             },
                         })
 
@@ -263,6 +266,9 @@ async def websocket_endpoint(websocket: WebSocket):
                             "memory": "mock",
                         },
                         "langgraph": settings.use_langgraph,
+                        "capabilities": {
+                            "barge_in_vad": settings.enable_barge_in_vad,
+                        },
                     },
                 })
 
@@ -341,6 +347,13 @@ async def websocket_endpoint(websocket: WebSocket):
                             "payload": {"turn_no": cancelled_turn},
                         })
                     audio_buffer.clear()
+
+                    # VAD mode: extract pre-roll audio from payload
+                    if settings.enable_barge_in_vad and payload.pre_roll_b64:
+                        import base64
+                        pre_roll_bytes = base64.b64decode(payload.pre_roll_b64)
+                        audio_buffer.append(pre_roll_bytes)
+
                     is_recording = True
                     audio_seq_reported_error = False
 

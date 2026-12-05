@@ -39,6 +39,7 @@ export interface SessionState {
     serverVersion: string | null;
     providers: Record<string, string>;
     langgraph: boolean;
+    capabilities: Record<string, boolean>;
   };
 
   // Current state
@@ -79,6 +80,7 @@ const initialState = (): SessionState => ({
     serverVersion: null,
     providers: {},
     langgraph: false,
+    capabilities: {},
   },
   phase: "idle",
   langMode: "auto",
@@ -127,6 +129,7 @@ function dispatchServerEvent(envelope: Envelope): void {
         serverVersion: payload.server_version,
         providers: payload.providers || {},
         langgraph: payload.langgraph || false,
+        capabilities: payload.capabilities || {},
       };
       state.connected = true;
       break;
@@ -392,6 +395,10 @@ export function ping(): void {
  */
 export function getWSClient(): WSClient {
   return wsClient;
+}
+
+export function getState(): SessionState {
+  return state;
 }
 
 export { state };
