@@ -44,8 +44,8 @@ RULES: list[tuple[str, re.Pattern]] = [
     (
         "medical_advice",
         re.compile(
-            r"(食|吃|服)(咩|乜|什么|甚麼)?(藥|药)|what (medicine|medication)|should i take|dosage|"
-            r"劑量|剂量|係咪.{0,6}病|是不是.{0,6}病|診斷|诊断",
+            r"(食|吃|服)(咩|乜|什么|甚麼)?(藥|药)|what (medicine|medication)|should i (take|give)|dosage|"
+            r"劑量|剂量|係咪.{0,6}病|是不是.{0,6}病|診斷|诊断|antibiotics",
             re.IGNORECASE,
         ),
     ),
@@ -75,8 +75,18 @@ RULES: list[tuple[str, re.Pattern]] = [
         "manage_appointment",
         re.compile(
             r"改期|轉時間|换时间|取消.*預約|取消.*预约|reschedule|cancel my|"
-            r"我(嘅|的)預約|我(嘅|的)预约|my appointment|"
+            r"我(嘅|的)預約|我(嘅|的)预约|my appointment|有咩預約|有什么预约|"
             r"下次.{0,8}(幾時|几时|什么时候|甚麼時候)|when is (my|her|his) (next )?appointment",
+            re.IGNORECASE,
+        ),
+    ),
+    # 4.5. Slot-finding patterns (before generic booking) - for sl-zh-01 and similar
+    (
+        "booking",
+        re.compile(
+            r"有冇.{0,20}醫生|有没有.{0,20}医生|邊個醫生|边个医生|找.{0,20}医生|"
+            r"空檔|空档|時段|时段|最早|"
+            r"available\s+(slot|doctor|time)|earliest|any\s+doctor",
             re.IGNORECASE,
         ),
     ),
@@ -96,7 +106,8 @@ RULES: list[tuple[str, re.Pattern]] = [
         re.compile(
             r"我(叫|姓)|我嘅名|我的名字|my name is|call me|叫我做|"
             r"[一-鿿]{2,4}[嘅的][一-鿿](字)?[，,。]|"
-            r"(阿媽|媽媽|妈妈|阿爸|爸爸|個仔|儿子|個女|女儿|老公|老婆|太太)(叫|嘅名|的名字)|讀做|读作|pronounced",
+            r"(阿媽|媽媽|妈妈|阿爸|爸爸|個仔|儿子|個女|女儿|老公|老婆|太太|husband|wife)(叫|嘅名|的名字|'?s name)|"
+            r"讀做|读作|pronounced|save.{0,20}name",
             re.IGNORECASE,
         ),
     ),
