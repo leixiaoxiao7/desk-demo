@@ -1,0 +1,24 @@
+# Python
+.venv
+__pycache__
+*.pyc
+*.pyo
+*.egg-info
+.pytest_cache
+
+# Node
+node_modules
+
+# Environment
+backend/.env
+
+# Data
+backend/data/app.sqlite
+backend/data/index/
+backend/data/mem0/
+
+# Build
+frontend/dist/
+
+# Eval results
+backend/evalset/results/

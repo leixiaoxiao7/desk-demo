@@ -1,0 +1,11 @@
+fastapi
+uvicorn[standard]
+pydantic>=2.0
+pydantic-settings
+numpy
+httpx
+pyyaml
+langgraph
+mem0ai
+pytest
+pytest-asyncio
