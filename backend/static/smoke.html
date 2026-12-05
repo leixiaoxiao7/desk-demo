@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>VoiceDesk Smoke Test</title>
+    <style>
+        body { font-family: monospace; padding: 20px; background: #1e1e1e; color: #d4d4d4; }
+        h1 { color: #4ec9b0; }
+        button { padding: 8px 16px; margin: 5px; font-size: 14px; }
+        #log { background: #252526; padding: 10px; border: 1px solid #3e3e42; height: 500px; overflow-y: auto; }
+        .event { margin: 5px 0; padding: 5px; border-left: 3px solid #007acc; }
+        .error { border-left-color: #f48771; }
+    </style>
+</head>
+<body>
+    <h1>VoiceDesk Smoke Test</h1>
+    <div>
+        <button id="connect">Connect</button>
+        <button id="sendText">Send Text Input</button>
+        <button id="clear">Clear Log</button>
+    </div>
+    <div id="log"></div>
+
+    <script>
+        const log = document.getElementById('log');
+        let ws = null;
+        let sentText = false;
+
+        function sendTextTurn() {
+            if (!ws || ws.readyState !== WebSocket.OPEN) {
+                appendLog('Not connected', true);
+                return;
+            }
+            const textInput = {
+                type: 'text_input',
+                id: crypto.randomUUID(),
+                ts: Date.now(),
+                turn_no: null,
+                payload: { text: 'Hello from smoke test!' }
+            };
+            ws.send(JSON.stringify(textInput));
+            appendLog(`→ Sent: ${JSON.stringify(textInput, null, 2)}`);
+        }
+
+        function appendLog(msg, isError = false) {
+            const div = document.createElement('div');
+            div.className = isError ? 'event error' : 'event';
+            div.textContent = msg;
+            log.appendChild(div);
+            log.scrollTop = log.scrollHeight;
+        }
+
+        document.getElementById('connect').onclick = () => {
+            if (ws) {
+                appendLog('Already connected');
+                return;
+            }
+
+            const wsUrl = `ws://${location.host}/ws`;
+            appendLog(`Connecting to ${wsUrl}...`);
+            sentText = false;
+            ws = new WebSocket(wsUrl);
+
+            ws.onopen = () => {
+                appendLog('✓ WebSocket connected');
+                // Send hello
+                const hello = {
+                    type: 'hello',
+                    id: crypto.randomUUID(),
+                    ts: Date.now(),
+                    turn_no: null,
+                    payload: {
+                        lang_mode: 'auto',
+                        client: { ua: navigator.userAgent, sample_rate: 16000 }
+                    }
+                };
+                ws.send(JSON.stringify(hello));
+                appendLog(`→ Sent: ${JSON.stringify(hello, null, 2)}`);
+            };
+
+            ws.onmessage = (event) => {
+                try {
+                    const data = JSON.parse(event.data);
+                    appendLog(`← Received: ${JSON.stringify(data, null, 2)}`);
+                    if (data.type === 'hello_ack' && !sentText) {
+                        sentText = true;
+                        sendTextTurn();
+                    }
+                } catch (e) {
+                    appendLog(`← Binary frame (${event.data.byteLength} bytes)`);
+                }
+            };
+
+            ws.onerror = (err) => {
+                appendLog(`✗ WebSocket error: ${err}`, true);
+            };
+
+            ws.onclose = () => {
+                appendLog('WebSocket closed');
+                ws = null;
+            };
+        };
+
+        document.getElementById('sendText').onclick = () => {
+            sendTextTurn();
+        };
+
+        document.getElementById('clear').onclick = () => {
+            log.innerHTML = '';
+        };
+    </script>
+</body>
+</html>

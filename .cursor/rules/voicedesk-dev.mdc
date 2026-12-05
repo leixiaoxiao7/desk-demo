@@ -1,0 +1,140 @@
+# VoiceDesk 开发工作流规则
+
+## 任务卡工作流
+
+当处理任务卡时，遵循以下流程：
+
+### 开始任务卡
+
+1. 读取 `docs/TECH_PLAN.md` 相关章节
+2. 读取 `docs/TODO.md` 中该卡的checklist
+3. 更新 `docs/TODO.md`：在对应卡的TODO前标记 ⏳ 进行中
+
+### 进行中
+
+- 只修改该卡声明的文件和目录
+- 参考 `docs/DEV_STEPS.md` 中的"三个终端怎么分工"
+- 如果需要修改其他终端的文件，停止并告知用户
+
+### 完成任务卡
+
+运行该卡的验收命令后：
+
+1. **更新 `docs/TODO.md`**
+   - 对应卡的所有checklist改为 ✅ 完成
+   - 在"整体进度"表中标记该步为 ✅ 完成
+   - 记录完成时间
+
+2. **生成提交信息**
+   提示用户运行：
+   ```bash
+   git add <文件列表>
+   git commit -m "T<xx>: <描述>"
+   ```
+
+3. **输出总结**
+   - 变更的文件列表
+   - 验收命令的真实输出
+   - 未完成的部分（如有）
+
+## 多终端协调规则
+
+### 目录所有权
+
+- **终端A** 拥有: `backend/app/api/`、`backend/app/protocol/`、`backend/app/runtime/`、`backend/app/voice/`、`backend/app/agent/`
+- **终端B** 拥有: `backend/app/domain/`、`backend/app/memory/`、`backend/app/rag/`、`backend/app/safety/`、`backend/app/providers/`、`backend/scripts/`
+- **终端C** 拥有: `frontend/`、`backend/data/`、`backend/evalset/`、`backend/skills/`、`docs/`（`TECH_PLAN.md` 除外）
+
+### 跨终端通信
+
+如果需要修改其他终端的文件：
+1. **停止当前工作**
+2. **告知用户**: "需要[终端X]修改[文件]，改好后我再继续"
+3. **等待用户反馈**
+
+## 文件操作规则
+
+### 禁止操作
+
+- ❌ `git add .` 或 `git add -A`（只 add 该卡的文件）
+- ❌ 读取 `backend/.env`（通过 pydantic-settings 访问配置）
+- ❌ 修改 `docs/TECH_PLAN.md` 中的contract（字段名、错误码、工具名、template键）
+- ❌ 在 `HK-jobs-app/interviews/` 目录启动gaccode
+
+### 推荐操作
+
+- ✅ 先 `git status --short` 查看改了哪些文件
+- ✅ 一张卡一个会话（做完用 `/clear`）
+- ✅ 时间超过90分钟卡住→写 `docs/progress_T<xx>.md`→换卡
+
+## 进度追踪
+
+### 自动更新 `docs/TODO.md`
+
+每次完成任务卡后自动更新：
+
+```markdown
+| 步骤 | 状态 | 负责人 | 完成时间 |
+|------|------|--------|---------|
+| 第5步 | ⏳ 进行中 | Sonnet | — |
+```
+
+变为：
+
+```markdown
+| 步骤 | 状态 | 负责人 | 完成时间 |
+|------|------|--------|---------|
+| 第5步 | ✅ 完成 | Sonnet | 2026-12-06 09:30 |
+```
+
+### 检查点通知
+
+在完成检查点（G0、G1、G2、G3）时：
+1. 更新 `docs/TODO.md` 中的检查点部分
+2. 通知用户检查点状态和下一步
+3. 记录时间戳
+
+## 时间管理
+
+### 单卡时间盒：90分钟硬限
+
+如果超过90分钟仍未通过验收命令：
+
+1. 停止编码
+2. 创建 `docs/progress_T<xx>.md`，记录：
+   - 已做的部分
+   - 卡住的地方
+   - 下一步方向
+3. 执行 `/clear`
+4. 告知用户可以换卡
+
+### 降级顺序
+
+如果时间紧张：
+1. ① 简化实现（去掉模糊匹配、砍语言分支）
+2. ② 标 `# TODO(simplified)` 并写进 `docs/known_limits.md`
+3. ③ 整卡移入 P1
+
+## 验收标准
+
+每张卡完成前必须：
+
+1. ✅ 运行该卡的验收命令
+2. ✅ 贴出真实输出（不摘要）
+3. ✅ 列出变更的文件
+4. ✅ 列出未完成的部分（如有）
+
+## 密钥和安全
+
+- 密钥仅从 pydantic-settings 读取（`app/config.py`）
+- 测试使用 `app/providers/mock.py` 和 `app/memory/mock_memory.py`
+- `.env` 被 `.gitignore` 排除，永不提交
+- 不在日志、代码或注释中打印密钥
+
+## 参考文档
+
+- **主文档**: docs/TECH_PLAN.md
+- **步骤指南**: docs/DEV_STEPS.md
+- **服务商配置**: docs/STEP4_PROVIDERS.md
+- **进度追踪**: docs/TODO.md
+- **当前规则**: .cursor/rules/voicedesk-dev.mdc

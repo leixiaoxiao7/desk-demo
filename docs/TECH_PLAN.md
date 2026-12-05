@@ -617,6 +617,7 @@ def decide_langs(lang_mode, asr_reported: Lang | None, text: str,
 - `reply_lang` 会注入提示词（`REPLY_LANGUAGE`），并决定模板语言和 TTS 音色。
 - 粤语回复用书面粤语（嘅、咗、喺），不要用普通话书面语。
 - `lang_pref` 是档案里唯一允许系统自动更新的字段：同一种语言连续 3 轮、且和现有偏好不同时就更新，并在 trace 里记录。名字、电话、写法、读音只能经确认流程修改（§8.2）。
+- `session.last_user_lang` 在 `TurnPipeline.run()` 里、`decide_langs` 返回后更新：`self.session.last_user_lang = user_lang`，供下一轮 ASR 语言选择使用。
 
 ### 6.6 字转语音：每句话怎样变成准确的声音
 
@@ -680,10 +681,10 @@ class Lexicon:
 ```
 
 - 默认模式 `TTS_PRONUNCIATION_MODE=alias`：用同音字替代，所有服务商都能用。
-- 服务商支持 SSML 读音标注时（spike 第 9 步），可以改成 `ssml` 模式，输出服务商要求的音标格式。
+- 服务商支持 SSML 读音标注时（spike 第 4 步），可以改成 `ssml` 模式，输出服务商要求的音标格式。
 - 只对名字和固定专名建词条，不对整句做替换，避免误伤（「曾經」不能读成「增經」）。所以词条的键是完整姓名，不是单个字。
 
-**音色**：`TTS_VOICE_YUE`、`TTS_VOICE_EN`、`TTS_VOICE_ZH`。同一轮里所有句子都用 `reply_lang` 对应的音色。粤语句子里夹的英文单词交给粤语音色读，spike 第 9 步要实测。
+**音色**：`TTS_VOICE_YUE`、`TTS_VOICE_EN`、`TTS_VOICE_ZH`。同一轮里所有句子都用 `reply_lang` 对应的音色。粤语句子里夹的英文单词交给粤语音色读，spike 第 4 步要实测。
 
 **TTS worker**
 
@@ -830,7 +831,7 @@ class GraphState(TypedDict, total=False):
     asr_low_confidence: bool
     patient: PatientContext | None      # 确认档案快照（§8.2）
     memories: list[MemoryHit]           # 已编号 M1..
-    pending: ActionView | None
+    pending: ActionView | None          # 本轮的待确认动作快照；load_context 从 session.pending 读取
     skill: str
     route_method: Literal["pending", "rule", "sticky", "embedding", "llm", "fallback"]
     route_score: float | None
@@ -1172,13 +1173,13 @@ class DeclineArgs(BaseModel):
 |---|---|---|---|---|
 | `search_knowledge` | 读 | 否 | `{sources:[{label:"S1", title, text}]}`；同时发送 `sources` 事件 | 本轮只有搜索、且结果全为空时，终止并播 `abstain` |
 | `find_available_slots` | 读 | 否 | `{slots:[{doctor_id, doctor_name, branch_name, start, label}]}`，最多 6 个，几家分店合在一起按时间排序；返回的 `(doctor_id, start)` 记进 `session.offered_slots` | 否 |
-| `identify_patient` | 读，并绑定会话身份 | 否 | `{identified:true, preferred_call, family_relations:[...]}`；失败统一返回 `PATIENT_NOT_FOUND`（不透露是电话错还是姓氏错） | 否；成功后发送 `patient_identified` |
+| `identify_patient` | 读，并绑定会话身份 | 否 | `{identified:true, preferred_call, family:[...]}`；失败统一返回 `PATIENT_NOT_FOUND`（不透露是电话错还是姓氏错） | 否；成功后发送 `patient_identified` |
 | `list_my_appointments` | 读 | 是 | `{appointments:[{ref, patient_name, doctor_name, branch_name, start}]}` | 否 |
 | `get_appointment` | 读 | 否 | 单条预约；预约编号和电话不匹配时，同样返回 `APPOINTMENT_NOT_FOUND` | 否 |
-| `propose_booking` | 提议 | for_whom=self 或 family 时需要 | `{action_id, version}`；发送 `action_proposed` | 是，播 `readback_book` |
-| `propose_reschedule`（P1） | 提议 | 否（未认出时需要电话） | 同上 | 是，播 `readback_reschedule` |
-| `propose_cancellation` | 提议 | 否（同上） | 同上 | 是，播 `readback_cancel` |
-| `propose_profile_update` | 提议 | target=family 时需要 | 同上；名字由 §9 解析 | 是，播 `readback_profile` 或 `readback_profile_plain` |
+| `propose_booking` | 提议 | for_whom=self 或 family 时需要 | `{action_id, version}`；工具调用 `ActionService.propose()` 生成 action_id（新动作）或沿用现有 action_id（修改时 version+1）；发送 `action_proposed` | 是，播 `readback_book` |
+| `propose_reschedule`（P1） | 提议 | 否（未认出时需要电话） | 同上；发送 `action_proposed` | 是，播 `readback_reschedule` |
+| `propose_cancellation` | 提议 | 否（同上） | 同上；发送 `action_proposed` | 是，播 `readback_cancel` |
+| `propose_profile_update` | 提议 | target=family 时需要 | 同上；名字由 §9 解析；发送 `action_proposed` | 是，播 `readback_profile` 或 `readback_profile_plain` |
 | `recall_memory` | 读 | 是 | `{items:[{label:"P1"/"M1", text, kind:"profile"/"soft"}]}` | 结果为空时，终止并播 `memory_none` |
 | `propose_forget` | 提议 | 是 | 同上 | 是，播 `readback_forget` |
 | `decline` | 终止 | 否 | — | 是，播 `decline_<reason>` |
@@ -1189,7 +1190,7 @@ class DeclineArgs(BaseModel):
 2. 参数校验失败：返回 `TOOL_ARGS_INVALID`，附上 Pydantic 的错误摘要。
 3. 需要身份、但会话里没有 `patient_id`：返回 `IDENTITY_REQUIRED`。
 4. `patient_id` 永远从会话取，不从参数取。
-5. 读工具并发执行，每个超时 3 s（超时返回 `TOOL_FAILED`）；提议工具在读工具之后逐个执行。
+5. 读工具并发执行，每个超时 3 s（超时返回 `TOOL_FAILED`）；提议工具在读工具之后逐个执行。读工具不能并发修改 `session.offered_slots`；`dispatch_tools` 在 `asyncio.gather` 完成后，串行合并成功的 `find_available_slots` 结果，每次插入 `(doctor_id, start)` 到 `session.offered_slots`，同时维持 30 分钟 TTL 和最多 30 个条目的限制。
 6. 每轮最多 1 个提议；第二个返回 `ONE_ACTION_PER_TURN`。
 7. 每次调用都发送 `tool_started` 和 `tool_finished`，并记一个 span。
 8. `identify_patient` 连续失败 5 次后，这个会话不再接受身份识别，返回 `RATE_LIMITED`。
@@ -1500,6 +1501,10 @@ class PatientContext(BaseModel):
     def lexicon_entries(self) -> dict[str, str]:
         """只对带读音替代的完整姓名生成词条，例如 {"曾美華": "增美華"}。"""
     def display_name(self) -> str:
+
+class ProfileStore:
+    async def get_context(self, patient_id: str) -> PatientContext | None:
+        """加载病人记录和家人列表，返回 PatientContext。不存在时返回 None。"""
 ```
 
 规则：
@@ -1581,6 +1586,10 @@ def memory_write_allowed(state, turn) -> bool:
             and not turn.safety_hit and not turn.cancelled
             and state.get("skill") not in ("memory_qa", "profile")
             and not (state.get("terminal") and state["terminal"].template.startswith("decline_")))
+
+async def write_memory(patient_id: str, user_text: str, assistant_visible: str) -> list[MemoryHit]:
+    """后台记忆写入。只接收不可变值：patient_id（str），user_text（str），assistant_visible（已过滤的可见助手文字，str）。
+    不持有 turn 或 state 的引用。"""
 ```
 
 - `profile` 和 `memory_qa` 这两类轮次不写软记忆：名字只能走确认档案，否则 ASR 听错的名字（例如「雷萧萧」）会绕过确认流程，进入软记忆。
@@ -1844,17 +1853,26 @@ def find_available(clinic, repo, now: datetime, *, doctor_ids: list[str] | None,
 ### 10.3 解析器（`domain/resolver.py`）
 
 ```python
-def resolve_doctor(clinic, query: str) -> str:   # 返回 doctor_id
-def resolve_branch(clinic, query: str) -> str:   # 返回 branch_id
+def resolve_doctor(clinic, query: str) -> str:
+    """返回 doctor_id。
+    歧义时抛：DomainError("DOCTOR_AMBIGUOUS",
+                       hint="Please specify which Dr Chan you mean.",
+                       candidates=[{"id": "dr_chan_tm", "name_yue": "陳大文醫生",
+                                    "name_en": "Dr Chan Tai Man", "name_zh": "陈大文医生",
+                                    "branch": "central"}, ...])
+    未找到时抛：DomainError("DOCTOR_NOT_FOUND")
+    """
+def resolve_branch(clinic, query: str) -> str:
+    """返回 branch_id。未找到时抛：DomainError("BRANCH_NOT_FOUND")"""
 ```
 
 步骤：
 
 1. 归一化：`casefold`，去空格，去掉前后的「醫生、医生、doctor、dr、dr.」，但 `ambiguous_aliases` 的键要用原始的归一化形式先查一遍。
-2. 命中 `ambiguous_aliases`：返回 `DOCTOR_AMBIGUOUS`，带上候选人的三语名字和分店。
+2. 命中 `ambiguous_aliases`：抛 `DOCTOR_AMBIGUOUS`，candidates 包含候选人的 id、三语名字和分店。
 3. 精确匹配名字或别名。
-4. 模糊匹配：对所有名字和别名算 `difflib.SequenceMatcher` 的 ratio。查询里有汉字时阈值是 0.6，否则是 0.75；第一名还要领先第二名至少 0.1，否则视为歧义。
-5. 都没有命中：返回 `DOCTOR_NOT_FOUND` 或 `BRANCH_NOT_FOUND`。
+4. 模糊匹配：对所有名字和别名算 `difflib.SequenceMatcher` 的 ratio。查询里有汉字时阈值是 0.6，否则是 0.75；第一名还要领先第二名至少 0.1，否则视为歧义（同样抛 `DOCTOR_AMBIGUOUS`）。
+5. 都没有命中：抛 `DOCTOR_NOT_FOUND` 或 `BRANCH_NOT_FOUND`。
 
 ### 10.4 种子数据
 
@@ -1966,7 +1984,7 @@ CREATE TABLE IF NOT EXISTS action_log (
   kind TEXT NOT NULL,
   session_id TEXT NOT NULL,
   payload_hash TEXT NOT NULL,
-  result_json TEXT NOT NULL,
+  result_json TEXT NOT NULL,  -- json.dumps(action_result event payload): {ok, kind, view?, error_code?}
   created_at TEXT NOT NULL,
   PRIMARY KEY (action_id, version)
 );
@@ -2054,10 +2072,11 @@ class PendingAction(BaseModel):
 | book | 重新校验时段规则，然后插入预约（`created_by='assistant'`） | 唯一索引冲突 → `SLOT_TAKEN`，播 `result_failed_slot_taken` |
 | reschedule | 校验归属；`now + cancel_cutoff` 必须早于原开始时间；更新医生和开始时间 | `APPOINTMENT_NOT_FOUND`、`CANCEL_TOO_LATE`、`SLOT_TAKEN` |
 | cancel | 校验归属和截止时间；状态改成 cancelled | `APPOINTMENT_NOT_FOUND`、`CANCEL_TOO_LATE` |
-| profile_update | 新增或更新 `patients` 和 `family_members`；家人写入 `proxy_confirmed_at=now`。新建本人档案时，如果电话已属于别的病人，返回 `IDENTITY_REQUIRED`（让用户先识别身份）。成功后绑定 `session.patient_id`，发送 `patient_identified` 和 `memory_updated` | `IDENTITY_REQUIRED` |
+| profile_update | 新增或更新 `patients` 和 `family_members`；家人写入 `proxy_confirmed_at=now`。新建本人档案时，如果电话已属于别的病人，返回 `IDENTITY_REQUIRED`（让用户先识别身份） | `IDENTITY_REQUIRED` |
 | forget | P 类：清空档案字段或删除家人（在事务里）。M 类：事务提交后调用 `SoftMemory.delete` | `MEMORY_NOT_FOUND`、`MEMORY_UNAVAILABLE` |
 
 - 同一个事务里写 `action_log`。主键 `(action_id, version)` 保证不会重复执行。
+- `profile_update` 执行流程（`confirm` 方法内）：(1) BEGIN IMMEDIATE；(2) 插入/更新 `patients` 和 `family_members`；(3) 写入 `action_log`；(4) COMMIT；(5) 事务提交后（在同一个方法内但在事务外）绑定 `session.patient_id`、发送 `patient_identified` 事件、发送 `memory_updated` 事件。回滚时 session 状态不变。
 - 执行完发送 `action_result {action_id, version, ok, kind, view, error_code}`，再用 `run_system_turn` 播 `result_*` 模板。
 - 归属规则：认出病人时，要求 `appointment.patient_id == session.patient_id`，或者预约电话等于档案电话；没认出病人时，要求参数里的电话等于预约电话。不满足一律返回 `APPOINTMENT_NOT_FOUND`，不透露预约是否存在。
 - 用户点「取消」（`action_cancel`）：状态改成 cancelled，播 `action_cancelled_by_user`。
@@ -2153,8 +2172,8 @@ class SessionRuntime:
 | `audio_end` | 正在录音 | 停止缓存，开始语音轮 |
 | `audio_cancel` | — | 清空缓冲 |
 | `barge_in` | — | 取消当前轮，发送 `turn_cancelled` |
-| `action_confirm` | — | 取消当前轮，`ActionService.confirm()`，然后用系统轮播结果 |
-| `action_cancel` | — | 取消当前轮，`ActionService.cancel()`，然后用系统轮播 `action_cancelled_by_user` |
+| `action_confirm` | — | 取消当前轮，`ActionService.confirm()`，成功时发送 `action_result`，更新 session.pending（执行后清空），发送 `state`，然后用系统轮播结果 |
+| `action_cancel` | — | 取消当前轮，`ActionService.cancel()` 更新 session.pending 状态为 cancelled，发送 `action_updated`，发送 `state`，然后用系统轮播 `action_cancelled_by_user` |
 | `memory_delete` | 已认出病人，否则 `IDENTITY_REQUIRED` | 删除，然后发送 `memory_updated` |
 | `playback_done` | — | 把客户端测得的指标写进对应轮的 trace |
 | `ping` | — | 回复 `pong` |
@@ -2168,7 +2187,12 @@ async def run(self, inp: TextInput | AudioInput) -> None:
     turn = self.new_turn(inp)                                  # turn_no 加 1；创建 trace
     try:
         async with asyncio.TaskGroup() as tg:
-            speech = SpeechOutput(turn, self.deps); turn.speech = speech
+            # Initialize SpeechOutput with fallback reply_lang
+            fallback_lang = (self.session.lang_mode if self.session.lang_mode != "auto"
+                           else self.session.last_user_lang
+                           or (self.session.patient.lang_pref if self.session.patient else None)
+                           or "yue")
+            speech = SpeechOutput(turn, self.deps, fallback_lang); turn.speech = speech
             tg.create_task(speech.worker())
             await self.emit_state("transcribing" if inp.is_audio else "thinking")
             if inp.is_audio:
@@ -2182,6 +2206,8 @@ async def run(self, inp: TextInput | AudioInput) -> None:
             if not text.strip(" 。，,.!?！？"):
                 await speech.say_template("asr_empty"); await speech.finish(); return
             user_lang, reply_lang, conflict = decide_langs(...)
+            # Update reply_lang after decide_langs, before any assistant/template sentence
+            turn.speech.set_reply_lang(reply_lang)
             hit = guard.check(text)
             if hit:
                 turn.safety_hit = True
@@ -2196,11 +2222,19 @@ async def run(self, inp: TextInput | AudioInput) -> None:
         turn.cancelled = True
         raise
     except* (ProviderError, DomainError) as eg:
-        await self.say_error(eg)                               # 没被取消时播 error_generic，并发送 error
+        # Expected provider/domain errors occur inside TaskGroup while speech.worker is alive.
+        # say_error enqueues error_generic template; speech.worker will process it.
+        # If speech.worker itself raised the error, emit JSON error and record in trace
+        # without trying to enqueue more speech.
+        await self.say_error(eg)
     finally:
         self.history.commit(turn)
         if turn.final_state and memory_write_allowed(turn.final_state, turn):
-            self.session.spawn_background(write_memory(turn))
+            # Extract immutable snapshot before spawning background task
+            patient_id = turn.final_state["patient"].patient_id
+            user_text = turn.user_text
+            assistant_visible = turn.assistant_visible  # final filtered/visible assistant text
+            self.session.spawn_background(write_memory(patient_id, user_text, assistant_visible))
         await self.finish_trace(turn)                          # 发送 turn_summary，后台落库
         await self.emit_state("idle")
 ```
@@ -2213,6 +2247,10 @@ async def run(self, inp: TextInput | AudioInput) -> None:
 
 ```python
 class SpeechOutput:
+    def __init__(self, turn, deps, reply_lang: Lang):
+        """初始化时使用 fallback reply_lang；decide_langs 后通过 set_reply_lang 更新。"""
+    def set_reply_lang(self, lang: Lang) -> None:
+        """更新回复语言和对应音色。在 decide_langs 之后、第一句合成之前调用。"""
     def set_lexicon(self, lex: Lexicon) -> None
     async def feed(self, delta: str) -> None            # 模型文字增量
     async def say_template(self, key: str, display_vars: dict | None = None, spoken_vars: dict | None = None) -> None

@@ -1,0 +1,198 @@
+"""Session state and runtime for a single WebSocket connection.
+
+Manages:
+- Current turn execution
+- Background tasks
+- Session state (lang_mode, patient_id, etc.)
+- Outbox for sending messages
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from dataclasses import dataclass, field
+from typing import Any
+
+from app.protocol.events import Lang, LangMode
+from app.runtime.outbox import Outbox
+from app.runtime.turn import AudioInput, TextInput, TurnPipeline
+
+logger = logging.getLogger(__name__)
+
+
+def _log_task_exception(task: asyncio.Task) -> None:
+    """Log exceptions from background tasks."""
+    try:
+        exc = task.exception()
+        if exc and not isinstance(exc, asyncio.CancelledError):
+            logger.error(f"Background task failed: {exc}", exc_info=exc)
+    except asyncio.CancelledError:
+        pass
+
+
+@dataclass
+class SessionState:
+    """State for a session that persists across turns."""
+
+    session_id: str
+    lang_mode: LangMode = "auto"
+    patient_id: str | None = None
+    last_user_lang: Lang | None = None
+    last_skill: str | None = None
+
+    # For session resume
+    offered_slots: list[dict[str, Any]] = field(default_factory=list)
+    history: list[dict[str, Any]] = field(default_factory=list)  # Placeholder
+
+
+class SessionRuntime:
+    """Runtime for a single session.
+
+    Manages the lifecycle of:
+    - WebSocket message sending (via Outbox)
+    - Current turn execution
+    - Background tasks
+    """
+
+    def __init__(self, state: SessionState, outbox: Outbox):
+        """Initialize session runtime.
+
+        Args:
+            state: Session state.
+            outbox: Outbox for sending messages.
+        """
+        self.state = state
+        self.outbox = outbox
+        self._current_turn: asyncio.Task | None = None
+        self._background: set[asyncio.Task] = set()
+        self._closing = False
+
+        # Create turn pipeline with emit function
+        self.pipeline = TurnPipeline(self.state, self._emit)
+
+    async def _emit(self, event_type: str, payload: dict) -> None:
+        """Emit an event through the outbox.
+
+        Args:
+            event_type: Event type name.
+            payload: Event payload.
+        """
+        import time
+        import uuid
+
+        envelope = {
+            "type": event_type,
+            "id": str(uuid.uuid4()),
+            "ts": int(time.time() * 1000),
+            "turn_no": self.pipeline.turn_no if hasattr(self, "pipeline") else None,
+            "payload": payload,
+        }
+        await self.outbox.send_json(envelope)
+
+    async def start_turn(self, inp: TextInput | AudioInput) -> None:
+        """Start a new turn.
+
+        Cancels any current turn first, then starts the new one.
+
+        Args:
+            inp: User input.
+        """
+        # Cancel current turn if any
+        await self.cancel_current_turn()
+
+        # Start new turn
+        self._current_turn = asyncio.create_task(self._run_turn(inp))
+
+    def active_turn_no(self) -> int | None:
+        """Turn number of the in-flight task, if any."""
+        if self._current_turn is None or self._current_turn.done():
+            return None
+        return self.pipeline.turn_no
+
+    async def _run_turn(self, inp: TextInput | AudioInput) -> None:
+        try:
+            await self.pipeline.run(inp)
+        finally:
+            if self._current_turn is asyncio.current_task():
+                self._current_turn = None
+
+    async def cancel_current_turn(self) -> None:
+        """Cancel the current turn and await its completion.
+
+        MUST await the cancelled task before returning (per §12.1).
+        """
+        if self._current_turn is None:
+            return
+
+        if not self._current_turn.done():
+            logger.debug(
+                f"Cancelling current turn for session {self.state.session_id}"
+            )
+            self._current_turn.cancel()
+            try:
+                await self._current_turn
+            except asyncio.CancelledError:
+                pass
+            except Exception as e:
+                logger.error(f"Error awaiting cancelled turn: {e}")
+
+        self._current_turn = None
+
+    def spawn_background(self, coro) -> None:
+        """Spawn a background task.
+
+        Background tasks are allowed to complete on session detach,
+        but are cancelled on close if they don't finish within 2s.
+
+        Args:
+            coro: Coroutine to run in background.
+        """
+        if self._closing:
+            # Already closing, don't accept new tasks
+            coro.close()
+            return
+
+        task = asyncio.create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        task.add_done_callback(_log_task_exception)
+
+    async def close(self) -> None:
+        """Close the session.
+
+        Cancels current turn, waits up to 2s for background tasks,
+        then cancels remaining background tasks.
+        """
+        self._closing = True
+
+        # Cancel current turn
+        await self.cancel_current_turn()
+
+        # Wait for background tasks (up to 2s)
+        if self._background:
+            logger.debug(
+                f"Waiting for {len(self._background)} background tasks "
+                f"(session {self.state.session_id})"
+            )
+            done, pending = await asyncio.wait(self._background, timeout=2.0)
+
+            if pending:
+                logger.warning(
+                    f"Cancelling {len(pending)} background tasks "
+                    f"(session {self.state.session_id})"
+                )
+                for task in pending:
+                    task.cancel()
+
+                await asyncio.gather(*pending, return_exceptions=True)
+
+        # Close outbox
+        await self.outbox.close()
+
+        logger.info(f"Session {self.state.session_id} closed")
+
+
+def generate_session_id() -> str:
+    """Generate a random session ID."""
+    return f"sess_{secrets.token_urlsafe(16)}"

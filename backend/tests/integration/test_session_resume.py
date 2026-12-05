@@ -1,0 +1,193 @@
+"""Integration test: session resume after disconnect."""
+import asyncio
+import time
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.main import app
+
+
+@pytest.mark.asyncio
+async def test_session_resume_within_timeout():
+    """Test that session can be resumed within SESSION_RESUME_S window."""
+    with TestClient(app) as client:
+        # First connection
+        with client.websocket_connect("/ws") as ws1:
+            # Send hello
+            hello = {
+                "type": "hello",
+                "id": "test-hello-1",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "lang_mode": "yue",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            }
+            ws1.send_json(hello)
+
+            # Get session_id
+            msg = ws1.receive_json()
+            assert msg["type"] == "hello_ack"
+            assert msg["payload"]["restored"] is False
+            session_id = msg["payload"]["session_id"]
+
+            # Drain initial messages
+            ws1.receive_json()  # state
+            ws1.receive_json()  # greeting
+
+        # First connection closed, session should be detached
+
+        # Second connection (resume)
+        with client.websocket_connect("/ws") as ws2:
+            # Send hello with session_id
+            hello_resume = {
+                "type": "hello",
+                "id": "test-hello-2",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": session_id,
+                    "lang_mode": "en",  # Might be different from stored
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            }
+            ws2.send_json(hello_resume)
+
+            # Expect hello_ack with restored=true
+            msg = ws2.receive_json()
+            assert msg["type"] == "hello_ack"
+            assert msg["payload"]["restored"] is True
+            assert msg["payload"]["session_id"] == session_id
+
+            # Expect state (should have stored lang_mode)
+            msg = ws2.receive_json()
+            assert msg["type"] == "state"
+            assert msg["payload"]["lang_mode"] == "yue"  # From first connection
+
+            # Expect memory_updated
+            msg = ws2.receive_json()
+            assert msg["type"] == "memory_updated"
+
+            # NO greeting on resume (verify by trying to receive with timeout)
+            # If we get a greeting, this will fail
+            # Instead, send a text input and verify we get a response
+
+            text_input = {
+                "type": "text_input",
+                "id": "test-text",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {"text": "Resumed session test"},
+            }
+            ws2.send_json(text_input)
+
+            # Should get state: thinking
+            msg = ws2.receive_json()
+            assert msg["type"] == "state"
+            assert msg["payload"]["phase"] == "thinking"
+
+            # Should get assistant_sentence
+            msg = ws2.receive_json()
+            assert msg["type"] == "assistant_sentence"
+
+
+@pytest.mark.asyncio
+async def test_session_resume_with_nonexistent_session_id():
+    """Test that hello with nonexistent session_id creates new session."""
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            # Send hello with fake session_id
+            hello = {
+                "type": "hello",
+                "id": "test-hello",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": "sess_nonexistent_12345",
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            }
+            websocket.send_json(hello)
+
+            # Expect hello_ack with restored=false (new session created)
+            msg = websocket.receive_json()
+            assert msg["type"] == "hello_ack"
+            assert msg["payload"]["restored"] is False
+            # Should get a NEW session_id, not the one we requested
+            assert msg["payload"]["session_id"] != "sess_nonexistent_12345"
+
+            # Expect state
+            msg = websocket.receive_json()
+            assert msg["type"] == "state"
+
+            # Expect greeting (new session)
+            msg = websocket.receive_json()
+            assert msg["type"] == "assistant_sentence"
+            assert "Hello" in msg["payload"]["display_text"]
+
+
+@pytest.mark.asyncio
+async def test_session_state_persists_across_resume():
+    """Test that session state (lang_mode) persists across disconnect/resume."""
+    with TestClient(app) as client:
+        session_id = None
+
+        # First connection: set lang_mode
+        with client.websocket_connect("/ws") as ws1:
+            hello = {
+                "type": "hello",
+                "id": "test-hello-1",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "lang_mode": "auto",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            }
+            ws1.send_json(hello)
+
+            msg = ws1.receive_json()
+            session_id = msg["payload"]["session_id"]
+
+            ws1.receive_json()  # state
+            ws1.receive_json()  # greeting
+
+            # Change lang_mode
+            set_lang = {
+                "type": "set_lang_mode",
+                "id": "test-set-lang",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {"lang_mode": "zh"},
+            }
+            ws1.send_json(set_lang)
+
+            # Expect state update
+            msg = ws1.receive_json()
+            assert msg["type"] == "state"
+            assert msg["payload"]["lang_mode"] == "zh"
+
+        # Second connection: resume and check lang_mode
+        with client.websocket_connect("/ws") as ws2:
+            hello_resume = {
+                "type": "hello",
+                "id": "test-hello-2",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": session_id,
+                    "lang_mode": "en",  # Different from stored
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            }
+            ws2.send_json(hello_resume)
+
+            ws2.receive_json()  # hello_ack
+
+            msg = ws2.receive_json()  # state
+            assert msg["type"] == "state"
+            # Should have the STORED lang_mode, not the one from hello
+            assert msg["payload"]["lang_mode"] == "zh"

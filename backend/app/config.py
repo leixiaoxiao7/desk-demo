@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     embed_model: str = Field(default="bge-m3", alias="EMBED_MODEL")
     ollama_host: str = Field(default="http://localhost:11434", alias="OLLAMA_HOST")
 
+    # RAG settings
+    rag_top_k: int = Field(default=4, alias="RAG_TOP_K")
+    rag_score_threshold: float = Field(default=0.35, alias="RAG_SCORE_THRESHOLD")
+
     # Static files
     serve_frontend: bool = Field(default=True, alias="SERVE_FRONTEND")
 

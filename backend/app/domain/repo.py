@@ -1,0 +1,314 @@
+"""SQLite repository for patients, appointments, and other persisted data."""
+import asyncio
+import json
+import sqlite3
+import threading
+from datetime import datetime
+from pathlib import Path
+from typing import Any
+
+
+class Repository:
+    """SQLite repository with thread-safe access."""
+
+    def __init__(self, db_path: Path):
+        self.db_path = db_path
+        self._conn: sqlite3.Connection | None = None
+        self._lock = threading.Lock()
+
+    async def initialize(self) -> None:
+        """Create tables and enable WAL mode."""
+        await self._execute_script("""
+            PRAGMA foreign_keys = ON;
+            PRAGMA journal_mode = WAL;
+
+            CREATE TABLE IF NOT EXISTS patients (
+              patient_id TEXT PRIMARY KEY,
+              phone TEXT NOT NULL UNIQUE,
+              name_zh TEXT,
+              name_en TEXT,
+              surname_zh TEXT,
+              surname_en TEXT,
+              preferred_call TEXT,
+              spelling_note TEXT,
+              reading_aliases TEXT NOT NULL DEFAULT '{}',
+              lang_pref TEXT,
+              consent_memory INTEGER NOT NULL DEFAULT 0,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS family_members (
+              member_id TEXT PRIMARY KEY,
+              patient_id TEXT NOT NULL REFERENCES patients(patient_id) ON DELETE CASCADE,
+              relation TEXT NOT NULL,
+              name_zh TEXT,
+              name_en TEXT,
+              spelling_note TEXT,
+              reading_aliases TEXT NOT NULL DEFAULT '{}',
+              proxy_confirmed_at TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS appointments (
+              ref TEXT PRIMARY KEY,
+              doctor_id TEXT NOT NULL,
+              branch_id TEXT NOT NULL,
+              service_id TEXT NOT NULL,
+              start TEXT NOT NULL,
+              patient_name TEXT NOT NULL,
+              phone TEXT NOT NULL,
+              patient_id TEXT REFERENCES patients(patient_id) ON DELETE SET NULL,
+              relation TEXT,
+              status TEXT NOT NULL CHECK (status IN ('booked', 'cancelled')),
+              created_by TEXT NOT NULL DEFAULT 'seed' CHECK (created_by IN ('seed', 'assistant')),
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE UNIQUE INDEX IF NOT EXISTS ux_slot_booked ON appointments(doctor_id, start) WHERE status = 'booked';
+
+            CREATE TABLE IF NOT EXISTS action_log (
+              action_id TEXT NOT NULL,
+              version INTEGER NOT NULL,
+              kind TEXT NOT NULL,
+              session_id TEXT NOT NULL,
+              payload_hash TEXT NOT NULL,
+              result_json TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              PRIMARY KEY (action_id, version)
+            );
+
+            CREATE TABLE IF NOT EXISTS traces (
+              turn_id TEXT PRIMARY KEY,
+              session_id TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              json TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS handoffs (
+              id TEXT PRIMARY KEY,
+              session_id TEXT NOT NULL,
+              reason TEXT NOT NULL,
+              transcript_excerpt TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              status TEXT NOT NULL DEFAULT 'open'
+            );
+
+            CREATE TABLE IF NOT EXISTS soft_memories (
+              id TEXT PRIMARY KEY,
+              patient_id TEXT NOT NULL,
+              text TEXT NOT NULL,
+              embedding BLOB NOT NULL,
+              created_at TEXT NOT NULL
+            );
+        """)
+
+    def _get_connection(self) -> sqlite3.Connection:
+        """Get or create connection (not thread-safe, use _lock)."""
+        if self._conn is None:
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+            self._conn = sqlite3.connect(str(self.db_path), check_same_thread=False)
+            self._conn.row_factory = sqlite3.Row
+        return self._conn
+
+    async def _execute_script(self, script: str) -> None:
+        """Execute SQL script in thread pool."""
+
+        def run():
+            with self._lock:
+                conn = self._get_connection()
+                conn.executescript(script)
+                conn.commit()
+
+        await asyncio.to_thread(run)
+
+    async def execute(
+        self, sql: str, params: tuple | dict = (), *, fetch_one: bool = False, fetch_all: bool = False
+    ) -> Any:
+        """Execute a query and optionally fetch results."""
+
+        def run():
+            with self._lock:
+                conn = self._get_connection()
+                cursor = conn.execute(sql, params)
+                if fetch_one:
+                    row = cursor.fetchone()
+                    return dict(row) if row else None
+                if fetch_all:
+                    return [dict(r) for r in cursor.fetchall()]
+                conn.commit()
+                return cursor.lastrowid
+
+        return await asyncio.to_thread(run)
+
+    async def execute_many(self, sql: str, params_list: list[tuple | dict]) -> None:
+        """Execute many inserts/updates in a single transaction."""
+
+        def run():
+            with self._lock:
+                conn = self._get_connection()
+                conn.executemany(sql, params_list)
+                conn.commit()
+
+        await asyncio.to_thread(run)
+
+    async def transaction(self, queries: list[tuple[str, tuple | dict]]) -> None:
+        """Execute multiple queries in a single transaction."""
+
+        def run():
+            with self._lock:
+                conn = self._get_connection()
+                try:
+                    for sql, params in queries:
+                        conn.execute(sql, params)
+                    conn.commit()
+                except Exception:
+                    conn.rollback()
+                    raise
+
+        await asyncio.to_thread(run)
+
+    async def insert_patient(
+        self,
+        patient_id: str,
+        phone: str,
+        name_zh: str | None,
+        name_en: str | None,
+        surname_zh: str | None,
+        surname_en: str | None,
+        preferred_call: str | None,
+        spelling_note: str | None,
+        reading_aliases: dict[str, str],
+        lang_pref: str | None,
+        consent_memory: bool,
+        created_at: str,
+    ) -> None:
+        """Insert a patient record."""
+        await self.execute(
+            """
+            INSERT INTO patients (patient_id, phone, name_zh, name_en, surname_zh, surname_en,
+                                  preferred_call, spelling_note, reading_aliases, lang_pref,
+                                  consent_memory, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                patient_id,
+                phone,
+                name_zh,
+                name_en,
+                surname_zh,
+                surname_en,
+                preferred_call,
+                spelling_note,
+                json.dumps(reading_aliases, ensure_ascii=False),
+                lang_pref,
+                1 if consent_memory else 0,
+                created_at,
+                created_at,
+            ),
+        )
+
+    async def insert_family_member(
+        self,
+        member_id: str,
+        patient_id: str,
+        relation: str,
+        name_zh: str | None,
+        name_en: str | None,
+        spelling_note: str | None,
+        reading_aliases: dict[str, str],
+        proxy_confirmed_at: str | None,
+        created_at: str,
+    ) -> None:
+        """Insert a family member record."""
+        await self.execute(
+            """
+            INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                        spelling_note, reading_aliases, proxy_confirmed_at,
+                                        created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                member_id,
+                patient_id,
+                relation,
+                name_zh,
+                name_en,
+                spelling_note,
+                json.dumps(reading_aliases, ensure_ascii=False),
+                proxy_confirmed_at,
+                created_at,
+                created_at,
+            ),
+        )
+
+    async def insert_appointment(
+        self,
+        ref: str,
+        doctor_id: str,
+        branch_id: str,
+        service_id: str,
+        start: str,
+        patient_name: str,
+        phone: str,
+        patient_id: str | None,
+        relation: str | None,
+        status: str,
+        created_by: str,
+        created_at: str,
+    ) -> None:
+        """Insert an appointment record."""
+        await self.execute(
+            """
+            INSERT INTO appointments (ref, doctor_id, branch_id, service_id, start, patient_name,
+                                      phone, patient_id, relation, status, created_by, created_at,
+                                      updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                ref,
+                doctor_id,
+                branch_id,
+                service_id,
+                start,
+                patient_name,
+                phone,
+                patient_id,
+                relation,
+                status,
+                created_by,
+                created_at,
+                created_at,
+            ),
+        )
+
+    async def get_booked_slots(self) -> list[tuple[str, str]]:
+        """Get all booked (doctor_id, start) slots."""
+        rows = await self.execute(
+            "SELECT doctor_id, start FROM appointments WHERE status = 'booked'", fetch_all=True
+        )
+        return [(r["doctor_id"], r["start"]) for r in rows]
+
+    async def clear_all_data(self) -> None:
+        """Clear all data from all tables."""
+        await self._execute_script("""
+            DELETE FROM soft_memories;
+            DELETE FROM handoffs;
+            DELETE FROM traces;
+            DELETE FROM action_log;
+            DELETE FROM appointments;
+            DELETE FROM family_members;
+            DELETE FROM patients;
+        """)
+
+    async def close(self) -> None:
+        """Close the database connection."""
+
+        def run():
+            with self._lock:
+                if self._conn:
+                    self._conn.close()
+                    self._conn = None
+
+        await asyncio.to_thread(run)

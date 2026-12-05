@@ -1,0 +1,535 @@
+"""ActionService for managing pending actions (book, cancel, profile_update, forget)."""
+import hashlib
+import json
+import secrets
+from datetime import datetime, timedelta
+from typing import Any, Literal, Protocol
+
+from pydantic import BaseModel
+
+from app import clock
+from app.domain.repo import Repository
+from app.protocol.errors import DomainError, ErrorCode
+from app.protocol.views import ActionLine, ActionView
+
+ActionKind = Literal["book", "reschedule", "cancel", "profile_update", "forget"]
+ActionStatus = Literal["pending", "executed", "cancelled", "expired", "failed"]
+
+ACTION_TTL_S = 300  # 5 minutes
+
+
+class SessionContext(Protocol):
+    """Minimal session interface needed by ActionService."""
+
+    session_id: str
+    patient_id: str | None
+    offered_slots: set[tuple[str, str]]  # (doctor_id, start)
+
+
+class PendingAction(BaseModel):
+    """Pending action waiting for user confirmation."""
+
+    action_id: str
+    session_id: str
+    kind: ActionKind
+    version: int
+    payload: dict[str, Any]
+    payload_hash: str
+    view: ActionView
+    status: ActionStatus
+    created_at: datetime
+    expires_at: datetime
+
+    def is_expired(self, now: datetime) -> bool:
+        """Check if action has expired."""
+        return now >= self.expires_at
+
+
+def compute_payload_hash(payload: dict[str, Any]) -> str:
+    """Compute canonical hash of payload."""
+    canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+class ActionService:
+    """Service for proposing and confirming user actions."""
+
+    def __init__(self, repo: Repository, clinic_data: dict[str, Any]):
+        self.repo = repo
+        self.clinic_data = clinic_data
+        self._pending: dict[str, PendingAction] = {}  # session_id -> action
+
+    def _generate_action_id(self) -> str:
+        """Generate unique action ID."""
+        return f"A{secrets.randbelow(1_000_000):06d}"
+
+    def _validate_book_propose(self, session: SessionContext, payload: dict[str, Any]) -> None:
+        """Validate booking proposal."""
+        doctor_id = payload.get("doctor_id")
+        start = payload.get("start")
+
+        if not doctor_id or not start:
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing doctor_id or start")
+
+        # Rule 9: slot must be in session.offered_slots
+        slot_key = (doctor_id, start)
+        if slot_key not in session.offered_slots:
+            raise DomainError(
+                ErrorCode.SLOT_NOT_OFFERED,
+                f"Slot {doctor_id} at {start} was not offered in this session",
+            )
+
+    def _validate_cancel_propose(self, session: SessionContext, payload: dict[str, Any]) -> None:
+        """Validate cancellation proposal."""
+        ref = payload.get("ref")
+        if not ref:
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing ref")
+
+        # Cutoff check will be done in confirm with up-to-date time
+
+    def _validate_profile_update_propose(self, session: SessionContext, payload: dict[str, Any]) -> None:
+        """Validate profile update proposal."""
+        target = payload.get("target")
+        if target not in ("self", "family"):
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, f"Invalid target: {target}")
+
+        # Consent check for new profile
+        if target == "self" and not session.patient_id:
+            consent_memory = payload.get("consent_memory", False)
+            if not consent_memory:
+                raise DomainError(ErrorCode.CONSENT_REQUIRED, "Consent required for new profile")
+
+    def _validate_forget_propose(self, session: SessionContext, payload: dict[str, Any]) -> None:
+        """Validate forget proposal."""
+        item_id = payload.get("item_id")
+        if not item_id:
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing item_id")
+
+        if not session.patient_id:
+            raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Must be identified to forget")
+
+    async def propose(
+        self, session: SessionContext, kind: ActionKind, payload: dict[str, Any], view: ActionView
+    ) -> PendingAction:
+        """Propose a new action for confirmation.
+
+        Validates the action and either creates a new pending action or updates the existing one.
+        """
+        # Validate based on kind
+        if kind == "book":
+            self._validate_book_propose(session, payload)
+        elif kind == "cancel":
+            self._validate_cancel_propose(session, payload)
+        elif kind == "profile_update":
+            self._validate_profile_update_propose(session, payload)
+        elif kind == "forget":
+            self._validate_forget_propose(session, payload)
+        elif kind == "reschedule":
+            # T26 owns reschedule; for now just validate basic structure
+            if not payload.get("ref") or not payload.get("start"):
+                raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing ref or start")
+
+        now_dt = clock.now()
+        payload_hash = compute_payload_hash(payload)
+
+        # Check existing pending action
+        existing = self._pending.get(session.session_id)
+
+        if existing:
+            if existing.kind == kind:
+                # Same kind: increment version
+                action_id = existing.action_id
+                version = existing.version + 1
+            else:
+                # Different kind: cancel old, create new
+                existing.status = "cancelled"
+                action_id = self._generate_action_id()
+                version = 1
+        else:
+            # No existing action
+            action_id = self._generate_action_id()
+            version = 1
+
+        action = PendingAction(
+            action_id=action_id,
+            session_id=session.session_id,
+            kind=kind,
+            version=version,
+            payload=payload,
+            payload_hash=payload_hash,
+            view=view,
+            status="pending",
+            created_at=now_dt,
+            expires_at=now_dt + timedelta(seconds=ACTION_TTL_S),
+        )
+
+        self._pending[session.session_id] = action
+        return action
+
+    async def confirm(
+        self, session: SessionContext, action_id: str, version: int, payload_hash: str
+    ) -> dict[str, Any]:
+        """Confirm and execute a pending action.
+
+        Returns action_result event payload: {ok, kind, view?, error_code?}
+        """
+        now_dt = clock.now()
+
+        # Get pending action
+        pending = self._pending.get(session.session_id)
+        if not pending or pending.action_id != action_id:
+            raise DomainError(ErrorCode.ACTION_NOT_FOUND, "Action not found")
+
+        # Check if already executed (idempotency)
+        log_entry = await self.repo.execute(
+            "SELECT result_json FROM action_log WHERE action_id = ? AND version = ?",
+            (action_id, version),
+            fetch_one=True,
+        )
+        if log_entry:
+            # Already executed, return cached result
+            return json.loads(log_entry["result_json"])
+
+        # Check status
+        if pending.status != "pending":
+            raise DomainError(ErrorCode.ACTION_NOT_PENDING, f"Action status is {pending.status}")
+
+        # Check version and hash
+        if pending.version != version or pending.payload_hash != payload_hash:
+            raise DomainError(ErrorCode.ACTION_VERSION_STALE, "Action version or payload has changed")
+
+        # Check expiration
+        if pending.is_expired(now_dt):
+            pending.status = "expired"
+            raise DomainError(ErrorCode.ACTION_EXPIRED, "Action has expired")
+
+        # Execute based on kind
+        try:
+            if pending.kind == "book":
+                await self._execute_book(session, pending, now_dt)
+            elif pending.kind == "cancel":
+                await self._execute_cancel(session, pending, now_dt)
+            elif pending.kind == "profile_update":
+                await self._execute_profile_update(session, pending, now_dt)
+            elif pending.kind == "forget":
+                await self._execute_forget(session, pending, now_dt)
+            elif pending.kind == "reschedule":
+                # T26 not implemented yet
+                raise DomainError(ErrorCode.TOOL_FAILED, "Reschedule not implemented in P0")
+
+            result = {"ok": True, "kind": pending.kind, "view": pending.view.model_dump()}
+            pending.status = "executed"
+        except DomainError as e:
+            result = {"ok": False, "kind": pending.kind, "error_code": e.code}
+            pending.status = "failed"
+            # Re-raise so caller can handle
+            raise
+
+        # Store result in action_log
+        await self.repo.execute(
+            """
+            INSERT INTO action_log (action_id, version, kind, session_id, payload_hash, result_json, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                action_id,
+                version,
+                pending.kind,
+                session.session_id,
+                payload_hash,
+                json.dumps(result, ensure_ascii=False),
+                now_dt.isoformat(),
+            ),
+        )
+
+        return result
+
+    async def _execute_book(self, session: SessionContext, action: PendingAction, now_dt: datetime) -> None:
+        """Execute booking action."""
+        payload = action.payload
+
+        # Re-validate slot is still available
+        doctor_id = payload["doctor_id"]
+        start = payload["start"]
+
+        # Check if slot is already taken
+        booked = await self.repo.get_booked_slots()
+        if (doctor_id, start) in booked:
+            raise DomainError(ErrorCode.SLOT_TAKEN, f"Slot {doctor_id} at {start} is now taken")
+
+        # Generate ref
+        ref = f"{secrets.randbelow(1_000_000):06d}"
+
+        # Insert appointment
+        await self.repo.insert_appointment(
+            ref=ref,
+            doctor_id=doctor_id,
+            branch_id=payload["branch_id"],
+            service_id=payload["service_id"],
+            start=start,
+            patient_name=payload["patient_name"],
+            phone=payload["phone"],
+            patient_id=payload.get("patient_id"),
+            relation=payload.get("relation"),
+            status="booked",
+            created_by="assistant",
+            created_at=now_dt.isoformat(),
+        )
+
+        # Update view with ref
+        action.view.lines.append(ActionLine(label="Reference", value=ref))
+
+    async def _execute_cancel(self, session: SessionContext, action: PendingAction, now_dt: datetime) -> None:
+        """Execute cancellation action."""
+        payload = action.payload
+        ref = payload["ref"]
+
+        # Get appointment
+        appt = await self.repo.execute(
+            "SELECT * FROM appointments WHERE ref = ? AND status = 'booked'", (ref,), fetch_one=True
+        )
+
+        if not appt:
+            raise DomainError(ErrorCode.APPOINTMENT_NOT_FOUND, "Appointment not found")
+
+        # Check ownership
+        if session.patient_id:
+            # Identified: must match patient_id or phone
+            if appt["patient_id"] != session.patient_id:
+                patient_phone = await self._get_patient_phone(session.patient_id)
+                if appt["phone"] != patient_phone:
+                    raise DomainError(ErrorCode.APPOINTMENT_NOT_FOUND, "Appointment not found")
+        else:
+            # Not identified: must match phone in payload
+            if appt["phone"] != payload.get("phone"):
+                raise DomainError(ErrorCode.APPOINTMENT_NOT_FOUND, "Appointment not found")
+
+        # Check cutoff (2 hours before start)
+        start_dt = datetime.fromisoformat(appt["start"]).replace(tzinfo=clock.TIMEZONE)
+        cutoff_minutes = self.clinic_data.get("group", {}).get("cancel_cutoff_minutes", 120)
+        if now_dt + timedelta(minutes=cutoff_minutes) >= start_dt:
+            raise DomainError(ErrorCode.CANCEL_TOO_LATE, "Too late to cancel (less than 2 hours before)")
+
+        # Update status
+        await self.repo.execute(
+            "UPDATE appointments SET status = 'cancelled', updated_at = ? WHERE ref = ?",
+            (now_dt.isoformat(), ref),
+        )
+
+    async def _execute_profile_update(
+        self, session: SessionContext, action: PendingAction, now_dt: datetime
+    ) -> None:
+        """Execute profile update action."""
+        payload = action.payload
+        target = payload["target"]
+
+        if target == "self":
+            await self._update_self_profile(session, payload, now_dt)
+        elif target == "family":
+            await self._update_family_member(session, payload, now_dt)
+
+    async def _update_self_profile(
+        self, session: SessionContext, payload: dict[str, Any], now_dt: datetime
+    ) -> None:
+        """Update patient's own profile."""
+        phone = payload.get("phone")
+
+        if not session.patient_id:
+            # New profile: check phone not already taken
+            existing = await self.repo.execute(
+                "SELECT patient_id FROM patients WHERE phone = ?", (phone,), fetch_one=True
+            )
+            if existing:
+                raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Phone already belongs to another patient")
+
+            # Generate new patient_id
+            patient_id = await self._generate_patient_id()
+        else:
+            patient_id = session.patient_id
+
+        # Extract surname
+        name_zh = payload.get("name")
+        name_en = payload.get("name_en")
+        surname_zh = self._extract_surname_zh(name_zh)
+        surname_en = self._extract_surname_en(name_en)
+
+        # Upsert patient
+        await self.repo.execute(
+            """
+            INSERT INTO patients (patient_id, phone, name_zh, name_en, surname_zh, surname_en,
+                                  preferred_call, spelling_note, reading_aliases, lang_pref,
+                                  consent_memory, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(patient_id) DO UPDATE SET
+                name_zh = excluded.name_zh,
+                name_en = excluded.name_en,
+                surname_zh = excluded.surname_zh,
+                surname_en = excluded.surname_en,
+                preferred_call = excluded.preferred_call,
+                spelling_note = excluded.spelling_note,
+                reading_aliases = excluded.reading_aliases,
+                lang_pref = excluded.lang_pref,
+                consent_memory = excluded.consent_memory,
+                updated_at = excluded.updated_at
+            """,
+            (
+                patient_id,
+                phone,
+                name_zh,
+                name_en,
+                surname_zh,
+                surname_en,
+                payload.get("preferred_call"),
+                payload.get("spelling_note"),
+                json.dumps(payload.get("reading_aliases", {}), ensure_ascii=False),
+                None,  # lang_pref set by language detection
+                1 if payload.get("consent_memory") else 0,
+                now_dt.isoformat(),
+                now_dt.isoformat(),
+            ),
+        )
+
+    async def _update_family_member(
+        self, session: SessionContext, payload: dict[str, Any], now_dt: datetime
+    ) -> None:
+        """Update family member profile."""
+        if not session.patient_id:
+            raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Must be identified to add family")
+
+        member_id = payload.get("member_id")
+        if not member_id:
+            # Generate new member_id
+            member_id = await self._generate_family_member_id()
+
+        relation = payload["relation"]
+        name_zh = payload.get("name")
+        name_en = payload.get("name_en")
+
+        # Upsert family member with proxy_confirmed_at set to now
+        await self.repo.execute(
+            """
+            INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                        spelling_note, reading_aliases, proxy_confirmed_at,
+                                        created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(member_id) DO UPDATE SET
+                name_zh = excluded.name_zh,
+                name_en = excluded.name_en,
+                spelling_note = excluded.spelling_note,
+                reading_aliases = excluded.reading_aliases,
+                proxy_confirmed_at = excluded.proxy_confirmed_at,
+                updated_at = excluded.updated_at
+            """,
+            (
+                member_id,
+                session.patient_id,
+                relation,
+                name_zh,
+                name_en,
+                payload.get("spelling_note"),
+                json.dumps(payload.get("reading_aliases", {}), ensure_ascii=False),
+                now_dt.isoformat(),  # proxy_confirmed_at set on confirm
+                now_dt.isoformat(),
+                now_dt.isoformat(),
+            ),
+        )
+
+    async def _execute_forget(self, session: SessionContext, action: PendingAction, now_dt: datetime) -> None:
+        """Execute forget action."""
+        if not session.patient_id:
+            raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Must be identified to forget")
+
+        payload = action.payload
+        item_id = payload["item_id"]
+
+        if item_id == "all":
+            # Delete everything
+            await self.repo.execute("DELETE FROM family_members WHERE patient_id = ?", (session.patient_id,))
+            await self.repo.execute("DELETE FROM patients WHERE patient_id = ?", (session.patient_id,))
+            # Note: soft memories would be deleted via SoftMemory interface (T12)
+        elif item_id.startswith("profile:"):
+            # Clear specific profile field
+            field = item_id.split(":", 1)[1]
+            if field in ("name", "preferred_call", "spelling_note"):
+                col = "name_zh" if field == "name" else field
+                await self.repo.execute(
+                    f"UPDATE patients SET {col} = NULL, updated_at = ? WHERE patient_id = ?",
+                    (now_dt.isoformat(), session.patient_id),
+                )
+        elif item_id.startswith("family:"):
+            # Delete family member
+            member_id = item_id.split(":", 1)[1]
+            await self.repo.execute(
+                "DELETE FROM family_members WHERE member_id = ? AND patient_id = ?",
+                (member_id, session.patient_id),
+            )
+        elif item_id.startswith("soft:"):
+            # Soft memory deletion - stub for now (T12)
+            # In full implementation: soft_memory.delete(session.patient_id, memory_id)
+            pass
+        else:
+            raise DomainError(ErrorCode.MEMORY_NOT_FOUND, f"Unknown item_id: {item_id}")
+
+    async def cancel(self, session: SessionContext, action_id: str) -> PendingAction:
+        """Cancel a pending action."""
+        pending = self._pending.get(session.session_id)
+        if not pending or pending.action_id != action_id:
+            raise DomainError(ErrorCode.ACTION_NOT_FOUND, "Action not found")
+
+        pending.status = "cancelled"
+        return pending
+
+    def get_pending(self, session_id: str) -> PendingAction | None:
+        """Get pending action for session, checking expiration."""
+        pending = self._pending.get(session_id)
+        if pending and pending.is_expired(clock.now()):
+            pending.status = "expired"
+        return pending
+
+    async def _generate_patient_id(self) -> str:
+        """Generate next patient ID."""
+        row = await self.repo.execute(
+            "SELECT patient_id FROM patients ORDER BY patient_id DESC LIMIT 1", fetch_one=True
+        )
+        if row:
+            last_id = row["patient_id"]
+            num = int(last_id[1:]) + 1
+        else:
+            num = 3  # Start from P0003 (P0001, P0002 are seed)
+        return f"P{num:04d}"
+
+    async def _generate_family_member_id(self) -> str:
+        """Generate next family member ID."""
+        row = await self.repo.execute(
+            "SELECT member_id FROM family_members ORDER BY member_id DESC LIMIT 1", fetch_one=True
+        )
+        if row:
+            last_id = row["member_id"]
+            num = int(last_id[1:]) + 1
+        else:
+            num = 2  # Start from F0002 (F0001 is seed)
+        return f"F{num:04d}"
+
+    async def _get_patient_phone(self, patient_id: str) -> str | None:
+        """Get patient phone number."""
+        row = await self.repo.execute(
+            "SELECT phone FROM patients WHERE patient_id = ?", (patient_id,), fetch_one=True
+        )
+        return row["phone"] if row else None
+
+    def _extract_surname_zh(self, name_zh: str | None) -> str | None:
+        """Extract Chinese surname."""
+        if not name_zh:
+            return None
+        compound = ["歐陽", "欧阳", "司徒", "上官", "諸葛", "诸葛", "司馬", "司马"]
+        for cs in compound:
+            if name_zh.startswith(cs):
+                return cs
+        return name_zh[0] if name_zh else None
+
+    def _extract_surname_en(self, name_en: str | None) -> str | None:
+        """Extract English surname (last word)."""
+        if not name_en:
+            return None
+        words = name_en.strip().split()
+        return words[-1] if words else None

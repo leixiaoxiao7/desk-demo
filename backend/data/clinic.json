@@ -1,0 +1,91 @@
+{
+  "group": {
+    "id": "demo_medical_group",
+    "name": {"yue": "示範醫療集團", "en": "Demo Medical Group", "zh": "示范医疗集团"},
+    "timezone": "Asia/Hong_Kong",
+    "slot_minutes": 30,
+    "booking_horizon_days": 14,
+    "min_lead_minutes": 30,
+    "cancel_cutoff_minutes": 120,
+    "sessions": {"am": ["09:00", "13:00"], "pm": ["14:00", "18:00"]},
+    "opening": {
+      "mon": ["am", "pm"], "tue": ["am", "pm"], "wed": ["am", "pm"],
+      "thu": ["am", "pm"], "fri": ["am", "pm"], "sat": ["am"], "sun": []
+    },
+    "closed_dates": ["2026-12-25", "2026-12-26"]
+  },
+  "branches": [
+    {
+      "id": "central",
+      "name": {"yue": "中環分店", "en": "Central branch", "zh": "中环分店"},
+      "aliases": ["中環", "中环", "central", "中環分店", "中环分店"],
+      "address": {"yue": "中環示範街 8 號 5 樓（虛構地址）", "en": "5/F, 8 Demo Street, Central (fictional)", "zh": "中环示范街 8 号 5 楼（虚构地址）"}
+    },
+    {
+      "id": "mongkok",
+      "name": {"yue": "旺角分店", "en": "Mong Kok branch", "zh": "旺角分店"},
+      "aliases": ["旺角", "mong kok", "mongkok", "mk", "旺角分店"],
+      "address": {"yue": "旺角示範道 18 號 12 樓（虛構地址）", "en": "12/F, 18 Demo Road, Mong Kok (fictional)", "zh": "旺角示范道 18 号 12 楼（虚构地址）"}
+    },
+    {
+      "id": "shatin",
+      "name": {"yue": "沙田分店", "en": "Sha Tin branch", "zh": "沙田分店"},
+      "aliases": ["沙田", "sha tin", "shatin", "沙田分店"],
+      "address": {"yue": "沙田示範廣場 3 樓 301 室（虛構地址）", "en": "Room 301, 3/F, Demo Plaza, Sha Tin (fictional)", "zh": "沙田示范广场 3 楼 301 室（虚构地址）"}
+    }
+  ],
+  "services": [
+    {"id": "gp", "name": {"yue": "普通科", "en": "general consultation", "zh": "普通科"}},
+    {"id": "child", "name": {"yue": "兒科", "en": "paediatrics", "zh": "儿科"}},
+    {"id": "flu_vaccine", "name": {"yue": "流感疫苗", "en": "flu vaccine", "zh": "流感疫苗"}},
+    {"id": "body_check", "name": {"yue": "身體檢查", "en": "health check", "zh": "体检"}}
+  ],
+  "doctors": [
+    {
+      "id": "dr_chan_tm", "branch": "central",
+      "name": {"yue": "陳大文醫生", "en": "Dr Chan Tai Man", "zh": "陈大文医生"},
+      "aliases": ["陳大文", "陈大文", "chan tai man", "dr chan tai man", "大文醫生"],
+      "specialty": "family medicine", "languages": ["yue", "en"], "services": ["gp", "flu_vaccine"],
+      "schedule": {"mon": ["am", "pm"], "wed": ["am", "pm"], "fri": ["am", "pm"]},
+      "tts_alias": {}
+    },
+    {
+      "id": "dr_chen_wei", "branch": "mongkok",
+      "name": {"yue": "陳偉醫生", "en": "Dr Chen Wei", "zh": "陈伟医生"},
+      "aliases": ["陳偉", "陈伟", "chen wei", "dr chen wei", "dr chen"],
+      "specialty": "family medicine", "languages": ["zh", "en"], "services": ["gp", "flu_vaccine"],
+      "schedule": {"tue": ["am", "pm"], "thu": ["am", "pm"], "sat": ["am"]},
+      "tts_alias": {}
+    },
+    {
+      "id": "dr_wong_ml", "branch": "shatin",
+      "name": {"yue": "黃美玲醫生", "en": "Dr Wong Mei Ling", "zh": "黄美玲医生"},
+      "aliases": ["黃美玲", "黄美玲", "wong mei ling", "黃醫生", "黄医生", "dr wong"],
+      "specialty": "paediatrics", "languages": ["yue", "en", "zh"], "services": ["child", "flu_vaccine"],
+      "schedule": {"mon": ["am"], "tue": ["am"], "wed": ["am"], "thu": ["am"], "fri": ["am"]},
+      "tts_alias": {}
+    },
+    {
+      "id": "dr_lee_kf", "branch": "mongkok",
+      "name": {"yue": "李家輝醫生", "en": "Dr Lee Ka Fai", "zh": "李家辉医生"},
+      "aliases": ["李家輝", "李家辉", "lee ka fai", "李醫生", "李医生", "dr lee"],
+      "specialty": "health check and vaccination", "languages": ["yue", "en"], "services": ["body_check", "flu_vaccine"],
+      "schedule": {"tue": ["pm"], "thu": ["pm"], "sat": ["am"]},
+      "tts_alias": {}
+    },
+    {
+      "id": "dr_tsang_km", "branch": "shatin",
+      "name": {"yue": "曾家明醫生", "en": "Dr Tsang Ka Ming", "zh": "曾家明医生"},
+      "aliases": ["曾家明", "tsang ka ming", "曾醫生", "曾医生", "dr tsang"],
+      "specialty": "family medicine", "languages": ["yue", "en"], "services": ["gp", "flu_vaccine"],
+      "schedule": {"mon": ["pm"], "wed": ["pm"], "fri": ["pm"]},
+      "tts_alias": {"yue": {"曾家明": "增家明"}, "zh": {"曾家明": "增家明"}}
+    }
+  ],
+  "ambiguous_aliases": {
+    "陳醫生": ["dr_chan_tm", "dr_chen_wei"],
+    "陈医生": ["dr_chan_tm", "dr_chen_wei"],
+    "dr chan": ["dr_chan_tm", "dr_chen_wei"],
+    "doctor chan": ["dr_chan_tm", "dr_chen_wei"]
+  }
+}

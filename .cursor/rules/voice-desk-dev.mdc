@@ -1,0 +1,12 @@
+---
+description: VoiceDesk dev permissions — run shell and edit freely for backend/frontend work
+alwaysApply: true
+---
+
+# VoiceDesk agent permissions
+
+Run **Shell** commands without asking the user each time for this repo: installs in `backend/.venv`, `pytest`, `uvicorn`, `npm` in `frontend/`, spike scripts, and card acceptance commands.
+
+**Do not**: read `backend/.env`, print or commit secrets, or run destructive git (`add`, `commit`, `push`, `reset`, `checkout`, `restore`, `stash`, `clean`, `rebase`, `merge`, `tag`). Git read-only is OK.
+
+Follow `CLAUDE.md` and the active task card in `docs/TECH_PLAN.md` §18.5.
