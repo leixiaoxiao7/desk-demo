@@ -16,7 +16,13 @@ from app.protocol.events import CLIENT_EVENTS, PAYLOAD_MODELS, Envelope
 from app.protocol.frames import KIND_CLIENT_AUDIO, unpack_frame
 from app.runtime.outbox import Outbox
 from app.runtime.registry import SessionRegistry
-from app.runtime.session import SessionRuntime, SessionState, TextInput, generate_session_id
+from app.runtime.session import (
+    SessionRuntime,
+    SessionState,
+    TextInput,
+    generate_session_id,
+)
+from app.runtime.turn import AudioInput
 
 logger = logging.getLogger(__name__)
 
@@ -327,8 +333,9 @@ async def websocket_endpoint(websocket: WebSocket):
                 audio_seq_reported_error = False
 
             elif event_type == "audio_end":
-                if is_recording and audio_buffer:
-                    # Convert PCM frames to WAV
+                if is_recording:
+                    # Convert PCM frames to WAV. An empty buffer is still a turn
+                    # (silence); skipping it made push-to-talk look dead.
                     import wave
                     import io
 

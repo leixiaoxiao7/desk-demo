@@ -1,0 +1,179 @@
+/**
+ * Audio player for server TTS audio (kind=2 binary frames).
+ * Maintains ordered playback queue per turn, handles barge-in interruption.
+ */
+
+import { getWSClient, sendPlaybackDone } from "../state/session";
+import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
+
+interface QueuedAudio {
+  turnNo: number;
+  index: number;
+  buffer: AudioBuffer;
+}
+
+class AudioPlayer {
+  private audioContext: AudioContext | null = null;
+  private queue: Map<string, QueuedAudio> = new Map();
+  private currentSource: AudioBufferSourceNode | null = null;
+  private currentTurnNo: number | null = null;
+  private playbackStartTime: number | null = null;
+  private isPlaying = false;
+  private interrupted = false;
+
+  async initialize(): Promise<void> {
+    if (this.audioContext) return;
+
+    this.audioContext = new AudioContext();
+    console.log("[Player] Initialized");
+
+    // Subscribe to binary frames from server
+    getWSClient().onBinary((header, payload) => {
+      if (header.kind === KIND_SERVER_AUDIO) {
+        this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
+      }
+    });
+  }
+
+  private handleServerAudio(
+    turnNo: number,
+    index: number,
+    payload: ArrayBuffer,
+    flags: number
+  ): void {
+    console.log(
+      `[Player] enqueue turn:${turnNo} idx:${index} bytes:${payload.byteLength}${
+        flags & FLAG_LAST_CHUNK ? " LAST" : ""
+      }`
+    );
+
+    // Discard audio from turns older than current
+    if (this.currentTurnNo !== null && turnNo < this.currentTurnNo) {
+      console.log(`[Player] Discard old turn ${turnNo} (current: ${this.currentTurnNo})`);
+      return;
+    }
+
+    // Decode audio (server sends WAV or MP3)
+    this.decodeAndEnqueue(turnNo, index, payload);
+  }
+
+  private async decodeAndEnqueue(
+    turnNo: number,
+    index: number,
+    payload: ArrayBuffer
+  ): Promise<void> {
+    if (!this.audioContext) {
+      await this.initialize();
+    }
+
+    if (!this.audioContext) return;
+
+    try {
+      const audioBuffer = await this.audioContext.decodeAudioData(payload.slice(0));
+      const key = `${turnNo}:${index}`;
+      this.queue.set(key, { turnNo, index, buffer: audioBuffer });
+
+      // Start playback if not already playing
+      if (!this.isPlaying) {
+        this.playNext();
+      }
+    } catch (err) {
+      console.error(`[Player] Failed to decode audio turn:${turnNo} idx:${index}:`, err);
+    }
+  }
+
+  private playNext(): void {
+    if (!this.audioContext) return;
+
+    // Find next audio to play (lowest turnNo, then lowest index)
+    const entries = Array.from(this.queue.entries()).sort((a, b) => {
+      const audioA = a[1];
+      const audioB = b[1];
+      if (audioA.turnNo !== audioB.turnNo) {
+        return audioA.turnNo - audioB.turnNo;
+      }
+      return audioA.index - audioB.index;
+    });
+
+    if (entries.length === 0) {
+      this.isPlaying = false;
+
+      // Send playback_done if we finished a turn
+      if (this.currentTurnNo !== null && this.playbackStartTime !== null) {
+        const firstAudioMs = Date.now() - this.playbackStartTime;
+        sendPlaybackDone(this.currentTurnNo, firstAudioMs, this.interrupted);
+        console.log(
+          `[Player] playback_done turn:${this.currentTurnNo} first:${firstAudioMs}ms interrupted:${this.interrupted}`
+        );
+        this.currentTurnNo = null;
+        this.playbackStartTime = null;
+        this.interrupted = false;
+      }
+      return;
+    }
+
+    const [key, audio] = entries[0];
+    this.queue.delete(key);
+
+    // Record first audio time (once per turn)
+    if (this.currentTurnNo !== audio.turnNo) {
+      this.currentTurnNo = audio.turnNo;
+      this.playbackStartTime = Date.now();
+      this.interrupted = false;
+    }
+
+    // Create and play audio source
+    const source = this.audioContext.createBufferSource();
+    source.buffer = audio.buffer;
+    source.connect(this.audioContext.destination);
+
+    source.onended = () => {
+      this.currentSource = null;
+      this.playNext(); // Play next chunk
+    };
+
+    this.currentSource = source;
+    this.isPlaying = true;
+
+    source.start();
+    console.log(`[Player] Playing turn:${audio.turnNo} idx:${audio.index}`);
+  }
+
+  stop(): void {
+    console.log("[Player] Stop (barge-in)");
+
+    // Stop current playback
+    if (this.currentSource) {
+      try {
+        this.currentSource.stop();
+      } catch (err) {
+        // Already stopped
+      }
+      this.currentSource = null;
+    }
+
+    // Clear queue
+    this.queue.clear();
+    this.isPlaying = false;
+    this.interrupted = true;
+
+    // Don't send playback_done here - barge_in event handles turn cancellation
+  }
+
+  release(): void {
+    this.stop();
+
+    if (this.audioContext) {
+      this.audioContext.close();
+      this.audioContext = null;
+    }
+
+    console.log("[Player] Released");
+  }
+}
+
+// Singleton instance
+const audioPlayer = new AudioPlayer();
+
+export default audioPlayer;
+export { audioPlayer };
