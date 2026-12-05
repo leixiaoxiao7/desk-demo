@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from app.agent.templates import build_patient_label, build_target_label
 from app.protocol.events import Lang
 
 
@@ -343,58 +344,806 @@ class ToolRegistry:
             parameters=model.model_json_schema(),
         )
 
-    # Placeholder implementations (to be filled by actual tool logic)
+    # Readback template vars helpers.
+    # propose_* results feed decide_terminal -> Terminal.vars; every placeholder
+    # referenced by the readback templates must be present or rendering crashes.
+    @staticmethod
+    def _reply_lang(turn) -> Lang:
+        return getattr(turn, "reply_lang", None) or "yue"
+
+    @staticmethod
+    def _split_slot_start(slot_start: str | None) -> tuple[str, str]:
+        """Split 'YYYY-MM-DDTHH:MM' into (date, time) for readback vars."""
+        if not slot_start or "T" not in slot_start:
+            return slot_start or "", ""
+        return tuple(slot_start.split("T", 1))  # type: ignore[return-value]
+
+    @staticmethod
+    def _new_view(kind: str, title: str, lines: list) -> "ActionView":
+        """Build an ActionView shell; server fields are backfilled after propose()."""
+        from app.protocol.views import ActionView
+
+        return ActionView(
+            action_id="",
+            version=1,
+            kind=kind,
+            status="pending",
+            payload_hash="",
+            expires_at="",
+            title=title,
+            lines=lines,
+        )
+
+    @staticmethod
+    def _fill_view(pending) -> None:
+        """Copy server-assigned fields onto the stored view before emitting."""
+        view = pending.view
+        view.action_id = pending.action_id
+        view.version = pending.version
+        view.kind = pending.kind
+        view.status = pending.status
+        view.payload_hash = pending.payload_hash
+        view.expires_at = pending.expires_at.isoformat()
+
+    def _clinic_doctor(self, deps, query: str | None) -> tuple[str, str]:
+        """Best-effort (doctor display name, branch display name) from clinic_data."""
+        clinic = getattr(deps, "clinic_data", None) or {}
+        lang: Lang = "yue"
+        if query:
+            folded = query.casefold().replace(" ", "")
+            for doc in clinic.get("doctors", []):
+                names = [doc.get("name", {}).get(lang, "")]
+                names.extend(doc.get("aliases", []))
+                if any(folded and folded in str(n).casefold().replace(" ", "") for n in names):
+                    branch_id = doc.get("branch", "")
+                    branch_name = next(
+                        (
+                            b.get("name", {}).get(lang, branch_id)
+                            for b in clinic.get("branches", [])
+                            if b.get("id") == branch_id
+                        ),
+                        branch_id,
+                    )
+                    return doc.get("name", {}).get(lang, query), branch_name
+        return query or "", ""
+
+    def _clinic_service_name(self, deps, service_id: str | None, lang: Lang) -> str:
+        clinic = getattr(deps, "clinic_data", None) or {}
+        for svc in clinic.get("services", []):
+            if svc.get("id") == service_id:
+                return svc.get("name", {}).get(lang, service_id or "")
+        return service_id or ""
+
+    # ====================
+    # TOOL IMPLEMENTATIONS
+    # ====================
+
     async def _search_knowledge(self, args: dict, turn, deps) -> dict:
         """Search knowledge base."""
-        # Placeholder
-        return {"sources": []}
+        query = args.get("query", "")
+        knowledge_index = getattr(deps, "knowledge_index", None)
+
+        if not knowledge_index:
+            return {"tool": "search_knowledge", "sources": []}
+
+        results = await knowledge_index.search(query)
+
+        # Register source labels so the citation gate accepts [S#] in the reply
+        speech = getattr(turn, "speech", None)
+        if speech:
+            for r in results:
+                speech.add_citation(r.label)
+
+        sources = []
+        for r in results:
+            sources.append({
+                "label": r.label,
+                "doc_id": r.doc_id,
+                "title": r.title,
+                "snippet": r.text[:200],
+                "score": r.score,
+            })
+
+        return {"tool": "search_knowledge", "sources": sources}
 
     async def _find_available_slots(self, args: dict, turn, deps) -> dict:
         """Find available appointment slots."""
-        # Placeholder
-        return {"slots": []}
+        from datetime import datetime, time as dt_time
+        from app.domain.schedule import find_available
+
+        # Get dependencies
+        clinic_data = getattr(deps, "clinic_data", None)
+        schedule_service = getattr(deps, "schedule_service", None)
+        repo = getattr(deps, "repo", None)
+
+        if not clinic_data or not schedule_service or not repo:
+            return {"tool": "find_available_slots", "slots": []}
+
+        # Parse args
+        doctor_name = args.get("doctor")
+        branches = args.get("branches")
+        date_str = args.get("date")
+        at_time_str = args.get("at_time")
+        part_of_day = args.get("part_of_day", "any")
+        service_id = args.get("service_id")
+        doctor_language = args.get("doctor_language")
+        earliest = args.get("earliest", False)
+
+        # Map doctor name to doctor_id
+        doctor_id = None
+        if doctor_name:
+            doctor_name_folded = doctor_name.casefold().replace(" ", "")
+            for doc in clinic_data.get("doctors", []):
+                doc_names = [doc.get("name", {}).get("yue", ""), doc.get("name", {}).get("en", ""), doc.get("name", {}).get("zh", "")]
+                doc_names.extend(doc.get("aliases", []))
+                if any(doctor_name_folded in str(n).casefold().replace(" ", "") for n in doc_names if n):
+                    doctor_id = doc.get("id")
+                    break
+
+        # Map branch names to branch_ids
+        branch_ids = None
+        if branches:
+            branch_ids = []
+            for branch_name in branches:
+                branch_name_folded = branch_name.casefold().replace(" ", "")
+                for branch in clinic_data.get("branches", []):
+                    branch_names = [branch.get("name", {}).get("yue", ""), branch.get("name", {}).get("en", ""), branch.get("name", {}).get("zh", "")]
+                    branch_names.extend(branch.get("aliases", []))
+                    if any(branch_name_folded in str(n).casefold().replace(" ", "") for n in branch_names if n):
+                        branch_ids.append(branch.get("id"))
+                        break
+
+        # Parse date
+        from datetime import date as dt_date
+        date_obj = None
+        if date_str:
+            try:
+                date_obj = dt_date.fromisoformat(date_str)
+            except ValueError:
+                pass
+
+        # Parse time
+        at_time_obj = None
+        if at_time_str:
+            try:
+                at_time_obj = datetime.strptime(at_time_str, "%H:%M").time()
+            except ValueError:
+                pass
+
+        # Build is_slot_booked adapter
+        booked_slots = await repo.get_booked_slots()
+        booked_set = {(doctor_id, start) for doctor_id, start in booked_slots}
+
+        class SlotChecker:
+            def is_slot_booked(self, doctor_id: str, start_dt: datetime) -> bool:
+                return (doctor_id, start_dt.isoformat()) in booked_set
+
+        # Find available slots
+        from app.clock import now
+        now_dt = now()
+
+        slots = find_available(
+            clinic=getattr(schedule_service, "clinic", clinic_data),
+            repo=SlotChecker(),
+            now=now_dt,
+            doctor_ids=[doctor_id] if doctor_id else None,
+            branch_ids=branch_ids,
+            d=date_obj,
+            at_time=at_time_obj,
+            part_of_day=part_of_day,
+            service_id=service_id,
+            doctor_language=doctor_language,
+            earliest=earliest,
+        )
+
+        # Update session.offered_slots
+        session = turn.session
+        if not hasattr(session, "offered_slots"):
+            session.offered_slots = set()
+
+        # Limit to 6 slots returned, and update offered_slots (cap at 30)
+        result_slots = []
+        for slot in slots[:6]:
+            # Get doctor and branch names
+            doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == slot.doctor_id), None)
+            branch = next((b for b in clinic_data.get("branches", []) if b.get("id") == slot.branch_id), None)
+            service = next((s for s in clinic_data.get("services", []) if s.get("id") == slot.service_id), None)
+
+            lang = getattr(turn, "reply_lang", "yue")
+            doctor_name = doctor.get("name", {}).get(lang, slot.doctor_id) if doctor else slot.doctor_id
+            branch_name = branch.get("name", {}).get(lang, slot.branch_id) if branch else slot.branch_id
+            service_name = service.get("name", {}).get(lang, slot.service_id) if service else slot.service_id
+
+            result_slots.append({
+                "doctor_id": slot.doctor_id,
+                "doctor_name": doctor_name,
+                "branch_id": slot.branch_id,
+                "branch_name": branch_name,
+                "service_id": slot.service_id,
+                "service_name": service_name,
+                "start": slot.start.isoformat(),
+            })
+
+            # Add to offered_slots
+            session.offered_slots.add((slot.doctor_id, slot.start.isoformat()))
+
+            # Cap offered_slots at 30 (drop oldest arbitrarily)
+            if len(session.offered_slots) > 30:
+                session.offered_slots = set(list(session.offered_slots)[-30:])
+
+        return {"tool": "find_available_slots", "slots": result_slots}
 
     async def _identify_patient(self, args: dict, turn, deps) -> dict:
         """Identify patient by phone and surname."""
-        # Placeholder
         from app.protocol.errors import DomainError
-        raise DomainError("PATIENT_NOT_FOUND", "Patient not found")
+        from app.voice.normalize import to_digits
+
+        # Normalize phone
+        phone_raw = args.get("phone", "")
+        phone = to_digits(phone_raw)
+
+        # Check format: 8 digits starting with 2-9
+        import re
+        if not re.fullmatch(r"[2-9]\d{7}", phone):
+            raise DomainError("PATIENT_NOT_FOUND", "Invalid phone format")
+
+        surname = args.get("surname", "")
+
+        # Query repo
+        repo = getattr(deps, "repo", None)
+        if not repo:
+            raise DomainError("PATIENT_NOT_FOUND", "Repository not available")
+
+        patients = await repo.query_patients_by_phone(phone)
+
+        # Filter by surname (contained in name_zh)
+        matches = []
+        for p in patients:
+            name_zh = p.get("name_zh", "")
+            if surname in name_zh:
+                matches.append(p)
+
+        if not matches:
+            raise DomainError("PATIENT_NOT_FOUND", "Patient not found")
+
+        # Take first match
+        patient = matches[0]
+
+        # Set session.patient_id
+        turn.session.patient_id = patient["patient_id"]
+
+        # Return result
+        return {
+            "tool": "identify_patient",
+            "patient_id": patient["patient_id"],
+            "preferred_call": patient.get("preferred_call", ""),
+            "name": patient.get("name_zh", ""),
+        }
 
     async def _list_my_appointments(self, args: dict, turn, deps) -> dict:
         """List patient's appointments."""
-        return {"appointments": []}
+        from app.protocol.errors import DomainError
+
+        # Require identity
+        if not turn.session.patient_id:
+            raise DomainError("IDENTITY_REQUIRED", "Must be identified to list appointments")
+
+        repo = getattr(deps, "repo", None)
+        if not repo:
+            return {"tool": "list_my_appointments", "appointments": []}
+
+        # Query appointments
+        appointments = repo.query_appointments(
+            patient_id=turn.session.patient_id,
+            status="booked",
+            order_by="start",
+        )
+
+        # Get clinic_data for name resolution
+        clinic_data = getattr(deps, "clinic_data", {})
+        lang = getattr(turn, "reply_lang", "yue")
+
+        result_appointments = []
+        for apt in appointments:
+            # Resolve names
+            doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == apt.get("doctor_id")), None)
+            branch = next((b for b in clinic_data.get("branches", []) if b.get("id") == apt.get("branch_id")), None)
+            service = next((s for s in clinic_data.get("services", []) if s.get("id") == apt.get("service_id")), None)
+
+            doctor_name = doctor.get("name", {}).get(lang, apt.get("doctor_id", "")) if doctor else apt.get("doctor_id", "")
+            branch_name = branch.get("name", {}).get(lang, apt.get("branch_id", "")) if branch else apt.get("branch_id", "")
+            service_name = service.get("name", {}).get(lang, apt.get("service_id", "")) if service else apt.get("service_id", "")
+
+            result_appointments.append({
+                "ref": apt.get("ref", ""),
+                "patient_name": apt.get("patient_name", ""),
+                "doctor_id": apt.get("doctor_id", ""),
+                "doctor_name": doctor_name,
+                "branch_name": branch_name,
+                "service_name": service_name,
+                "start": apt.get("start", ""),
+            })
+
+        return {"tool": "list_my_appointments", "appointments": result_appointments}
 
     async def _get_appointment(self, args: dict, turn, deps) -> dict:
         """Get appointment by reference."""
         from app.protocol.errors import DomainError
-        raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        ref = args.get("ref", "")
+        phone = args.get("phone", "")
+
+        repo = getattr(deps, "repo", None)
+        if not repo:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Repository not available")
+
+        # Query by ref
+        appointment = await repo.execute(
+            "SELECT * FROM appointments WHERE ref = ? AND status = 'booked'",
+            (ref,),
+            fetch_one=True
+        )
+
+        if not appointment:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Verify phone matches
+        from app.voice.normalize import to_digits
+        phone_digits = to_digits(phone)
+        apt_phone = appointment.get("phone", "")
+
+        if phone_digits != apt_phone:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Resolve names
+        clinic_data = getattr(deps, "clinic_data", {})
+        lang = getattr(turn, "reply_lang", "yue")
+
+        doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == appointment.get("doctor_id")), None)
+        branch = next((b for b in clinic_data.get("branches", []) if b.get("id") == appointment.get("branch_id")), None)
+        service = next((s for s in clinic_data.get("services", []) if s.get("id") == appointment.get("service_id")), None)
+
+        doctor_name = doctor.get("name", {}).get(lang, appointment.get("doctor_id", "")) if doctor else appointment.get("doctor_id", "")
+        branch_name = branch.get("name", {}).get(lang, appointment.get("branch_id", "")) if branch else appointment.get("branch_id", "")
+        service_name = service.get("name", {}).get(lang, appointment.get("service_id", "")) if service else appointment.get("service_id", "")
+
+        return {
+            "tool": "get_appointment",
+            "ref": appointment.get("ref", ""),
+            "patient_name": appointment.get("patient_name", ""),
+            "doctor_id": appointment.get("doctor_id", ""),
+            "doctor_name": doctor_name,
+            "branch_id": appointment.get("branch_id", ""),
+            "branch_name": branch_name,
+            "service_id": appointment.get("service_id", ""),
+            "service_name": service_name,
+            "start": appointment.get("start", ""),
+        }
 
     async def _propose_booking(self, args: dict, turn, deps) -> dict:
         """Propose a booking action."""
-        # Placeholder
-        return {"action_id": "act_123", "kind": "book"}
+        from app.protocol.views import ActionView, ActionLine
+
+        # Get action_service
+        action_service = getattr(deps, "action_service", None)
+        if not action_service:
+            from app.protocol.errors import DomainError
+            raise DomainError("TOOL_FAILED", "Action service not available")
+
+        # Parse args
+        doctor_name = args.get("doctor", "")
+        slot_start = args.get("slot_start", "")
+        service_id = args.get("service_id")
+        for_whom = args.get("for_whom", "self")
+        relation = args.get("relation")
+        patient_name = args.get("patient_name")
+        phone = args.get("phone")
+
+        # Map doctor name to doctor_id (accept a bare doctor id too)
+        clinic_data = getattr(deps, "clinic_data", {})
+        doctor_id = None
+        doctor_name_folded = doctor_name.casefold().replace(" ", "")
+        for doc in clinic_data.get("doctors", []):
+            if doctor_name_folded == str(doc.get("id", "")).casefold():
+                doctor_id = doc.get("id")
+                break
+        if not doctor_id:
+            for doc in clinic_data.get("doctors", []):
+                doc_names = [doc.get("name", {}).get("yue", ""), doc.get("name", {}).get("en", ""), doc.get("name", {}).get("zh", "")]
+                doc_names.extend(doc.get("aliases", []))
+                if any(doctor_name_folded in str(n).casefold().replace(" ", "") for n in doc_names if n):
+                    doctor_id = doc.get("id")
+                    break
+
+        if not doctor_id:
+            from app.protocol.errors import DomainError
+            raise DomainError("TOOL_ARGS_INVALID", f"Unknown doctor: {doctor_name}")
+
+        # Get doctor, branch, service details
+        doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == doctor_id), None)
+        if not doctor:
+            from app.protocol.errors import DomainError
+            raise DomainError("TOOL_ARGS_INVALID", f"Doctor not found: {doctor_id}")
+
+        branch_id = doctor.get("branch", "")
+        branch = next((b for b in clinic_data.get("branches", []) if b.get("id") == branch_id), None)
+        service = next((s for s in clinic_data.get("services", []) if s.get("id") == service_id), None)
+
+        lang = self._reply_lang(turn)
+        doctor_display = doctor.get("name", {}).get(lang, doctor_id)
+        branch_display = branch.get("name", {}).get(lang, branch_id) if branch else branch_id
+        service_display = service.get("name", {}).get(lang, service_id) if service else service_id
+
+        # Build payload
+        payload = {
+            "doctor_id": doctor_id,
+            "branch_id": branch_id,
+            "service_id": service_id,
+            "start": slot_start,
+            "patient_name": patient_name,
+            "phone": phone,
+            "patient_id": turn.session.patient_id if hasattr(turn.session, "patient_id") else None,
+            "relation": relation if for_whom == "family" else None,
+        }
+
+        # Build ActionView
+        lines = []
+        lines.append(ActionLine(label="医生" if lang == "zh" else ("醫生" if lang == "yue" else "Doctor"), value=doctor_display))
+        lines.append(ActionLine(label="分店" if lang == "zh" else ("分店" if lang == "yue" else "Branch"), value=branch_display))
+
+        # Parse date/time
+        date_str, time_str = self._split_slot_start(slot_start)
+        lines.append(ActionLine(label="日期时间" if lang == "zh" else ("日期時間" if lang == "yue" else "Date & Time"), value=f"{date_str} {time_str}"))
+
+        # Service object
+        patient_label = build_patient_label(patient_name, relation, lang, True) if patient_name else (patient_name or "")
+        lines.append(ActionLine(label="服务对象" if lang == "zh" else ("服務對象" if lang == "yue" else "For"), value=patient_label))
+
+        # Phone last 4
+        phone_last4 = phone[-4:] if phone and len(phone) >= 4 else (phone or "")
+        lines.append(ActionLine(label="电话尾号" if lang == "zh" else ("電話尾號" if lang == "yue" else "Phone ending"), value=phone_last4))
+
+        title = "確認預約" if lang == "yue" else ("确认预约" if lang == "zh" else "Confirm booking")
+        view = self._new_view("book", title, lines)
+
+        # Propose via action_service
+        pending = await action_service.propose(turn.session, "book", payload, view)
+        self._fill_view(pending)
+
+        # Emit action_proposed event
+        await turn.emit("action_proposed", {"action": pending.view.model_dump()})
+
+        # Build vars for readback template
+        vars_dict = {
+            "patient_label": patient_label,
+            "doctor_name": doctor_display,
+            "branch_name": branch_display,
+            "date": date_str,
+            "time": time_str,
+            "service_name": service_display,
+            "phone_last4": phone_last4,
+        }
+
+        return {
+            "tool": "propose_booking",
+            "action_id": pending.action_id,
+            "kind": "book",
+            "vars": vars_dict,
+        }
 
     async def _propose_reschedule(self, args: dict, turn, deps) -> dict:
-        """Propose a reschedule action."""
-        return {"action_id": "act_124", "kind": "reschedule"}
+        """Propose a reschedule action (disabled in P1)."""
+        from app.protocol.errors import DomainError
+        raise DomainError("TOOL_FAILED", "Reschedule is disabled (P1)")
 
     async def _propose_cancellation(self, args: dict, turn, deps) -> dict:
         """Propose a cancellation action."""
-        return {"action_id": "act_125", "kind": "cancel"}
+        from app.protocol.errors import DomainError
+        from app.protocol.views import ActionView, ActionLine
+        from datetime import datetime, timedelta
+
+        ref = args.get("ref", "")
+        phone = args.get("phone")
+
+        # Get appointment
+        repo = getattr(deps, "repo", None)
+        if not repo:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Repository not available")
+
+        appointment = await repo.execute(
+            "SELECT * FROM appointments WHERE ref = ? AND status = 'booked'",
+            (ref,),
+            fetch_one=True
+        )
+        if not appointment:
+            raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Verify phone if provided
+        if phone:
+            from app.voice.normalize import to_digits
+            phone_digits = to_digits(phone)
+            if phone_digits != appointment.get("phone", ""):
+                raise DomainError("APPOINTMENT_NOT_FOUND", "Appointment not found")
+
+        # Check cutoff time
+        clinic_data = getattr(deps, "clinic_data", {})
+        cancel_cutoff_minutes = clinic_data.get("group", {}).get("cancel_cutoff_minutes", 120)
+
+        from app.clock import now
+        now_dt = now()
+        start_str = appointment.get("start", "")
+        start_dt = datetime.fromisoformat(start_str)
+
+        time_until_start = start_dt - now_dt
+        if time_until_start < timedelta(minutes=cancel_cutoff_minutes):
+            raise DomainError("CANCEL_TOO_LATE", f"Cannot cancel within {cancel_cutoff_minutes} minutes of appointment")
+
+        # Build view
+        lang = self._reply_lang(turn)
+        doctor = next((d for d in clinic_data.get("doctors", []) if d.get("id") == appointment.get("doctor_id")), None)
+        doctor_display = doctor.get("name", {}).get(lang, appointment.get("doctor_id", "")) if doctor else appointment.get("doctor_id", "")
+
+        date_str, time_str = self._split_slot_start(start_str)
+
+        lines = []
+        lines.append(ActionLine(label="预约编号" if lang == "zh" else ("預約編號" if lang == "yue" else "Reference"), value=ref))
+        lines.append(ActionLine(label="医生" if lang == "zh" else ("醫生" if lang == "yue" else "Doctor"), value=doctor_display))
+        lines.append(ActionLine(label="日期时间" if lang == "zh" else ("日期時間" if lang == "yue" else "Date & Time"), value=f"{date_str} {time_str}"))
+
+        title = "確認取消" if lang == "yue" else ("确认取消" if lang == "zh" else "Confirm cancellation")
+        view = self._new_view("cancel", title, lines)
+
+        # Build payload
+        payload = {
+            "ref": ref,
+            "appointment_id": appointment.get("appointment_id", ""),
+        }
+
+        # Propose via action_service
+        action_service = getattr(deps, "action_service", None)
+        if not action_service:
+            raise DomainError("TOOL_FAILED", "Action service not available")
+
+        pending = await action_service.propose(turn.session, "cancel", payload, view)
+        self._fill_view(pending)
+
+        # Emit action_proposed event
+        await turn.emit("action_proposed", {"action": pending.view.model_dump()})
+
+        # Build vars
+        vars_dict = {
+            "ref": ref,
+            "date": date_str,
+            "time": time_str,
+            "doctor_name": doctor_display,
+        }
+
+        return {
+            "tool": "propose_cancellation",
+            "action_id": pending.action_id,
+            "kind": "cancel",
+            "vars": vars_dict,
+        }
 
     async def _propose_profile_update(self, args: dict, turn, deps) -> dict:
         """Propose a profile update action."""
-        return {"action_id": "act_126", "kind": "profile_update"}
+        from app.protocol.views import ActionView, ActionLine
+        from app.domain.names import resolve_name
+
+        # Parse args
+        target = args.get("target", "self")
+        relation = args.get("relation") if target == "family" else None
+        name_heard = args.get("name_heard", "")
+        spelling_explanation = args.get("spelling_explanation")
+        reading_explanation = args.get("reading_explanation")
+        name_en = args.get("name_en")
+        preferred_call = args.get("preferred_call")
+        phone = args.get("phone")
+        consent_memory = args.get("consent_memory")
+
+        # Resolve name
+        resolution = resolve_name(
+            name_heard=name_heard,
+            spelling_explanation=spelling_explanation,
+            reading_explanation=reading_explanation,
+            name_en=name_en,
+        )
+
+        # Build payload
+        payload = {
+            "target": target,
+            "relation": relation,
+            "name": resolution.name,
+            "name_en": resolution.name_en,
+            "spelling_note": resolution.spelling_note,
+            "reading_aliases": resolution.reading_aliases,
+            "preferred_call": preferred_call,
+            "phone": phone,
+            "consent_memory": consent_memory,
+        }
+
+        # Build view
+        lang = self._reply_lang(turn)
+        target_label = build_target_label(relation, lang)
+
+        lines = []
+        lines.append(ActionLine(label="对象" if lang == "zh" else ("對象" if lang == "yue" else "Target"), value=target_label))
+
+        name_display = resolution.name or resolution.name_en or name_heard
+        lines.append(ActionLine(label="名字" if lang == "zh" else ("名字" if lang == "yue" else "Name"), value=name_display))
+
+        if resolution.spelling_note:
+            lines.append(ActionLine(label="写法" if lang == "zh" else ("寫法" if lang == "yue" else "Spelling"), value=resolution.spelling_note))
+
+        if resolution.reading_aliases:
+            reading_note = "，".join(f"{k}讀{v}" if lang in ["yue", "zh"] else f"{k}→{v}" for k, v in resolution.reading_aliases.items())
+            lines.append(ActionLine(label="读音" if lang == "zh" else ("讀音" if lang == "yue" else "Reading"), value=reading_note))
+
+        if phone:
+            phone_last4 = phone[-4:] if len(phone) >= 4 else phone
+            lines.append(ActionLine(label="电话尾号" if lang == "zh" else ("電話尾號" if lang == "yue" else "Phone ending"), value=phone_last4))
+
+        title = "確認資料" if lang == "yue" else ("确认资料" if lang == "zh" else "Confirm profile")
+        view = self._new_view("profile_update", title, lines)
+
+        # Propose via action_service
+        action_service = getattr(deps, "action_service", None)
+        if not action_service:
+            from app.protocol.errors import DomainError
+            raise DomainError("TOOL_FAILED", "Action service not available")
+
+        pending = await action_service.propose(turn.session, "profile_update", payload, view)
+        self._fill_view(pending)
+
+        # Emit action_proposed event
+        await turn.emit("action_proposed", {"action": pending.view.model_dump()})
+
+        # Build vars for readback
+        reading_note_display = ""
+        if resolution.reading_aliases:
+            if lang == "yue":
+                reading_note_display = "，".join(f"{k}讀{v}" for k, v in resolution.reading_aliases.items()) + "。"
+            elif lang == "zh":
+                reading_note_display = "，".join(f"{k}读{v}" for k, v in resolution.reading_aliases.items()) + "。"
+            else:
+                reading_note_display = "Pronounced " + ", ".join(f"{k} like {v}" for k, v in resolution.reading_aliases.items()) + ". "
+
+        vars_dict = {
+            "target_label": target_label,
+            "name": name_display,
+            "spelling_note": resolution.spelling_note or "",
+            "reading_note": reading_note_display,
+        }
+
+        return {
+            "tool": "propose_profile_update",
+            "action_id": pending.action_id,
+            "kind": "profile_update",
+            "spelling_note": resolution.spelling_note,  # For decide_terminal to pick readback_profile vs readback_profile_plain
+            "vars": vars_dict,
+        }
 
     async def _recall_memory(self, args: dict, turn, deps) -> dict:
         """Recall memories."""
-        return {"items": []}
+        from app.protocol.errors import DomainError
+
+        # Require identity
+        if not turn.session.patient_id:
+            raise DomainError("IDENTITY_REQUIRED", "Must be identified to recall memory")
+
+        query = args.get("query", "") or turn.user_text
+
+        # Get soft_memory
+        soft_memory = getattr(deps, "soft_memory", None)
+        if not soft_memory:
+            return {"tool": "recall_memory", "items": []}
+
+        # Search
+        items = await soft_memory.search(turn.session.patient_id, query, limit=5)
+
+        # Format results
+        result_items = []
+        for i, item in enumerate(items, start=1):
+            result_items.append({
+                "label": f"M{i}",
+                "text": item.text,
+                "created_at": item.created_at if item.created_at else "",
+            })
+
+        # Register labels so the citation gate accepts [M#] in the reply
+        speech = getattr(turn, "speech", None)
+        if speech:
+            for item in result_items:
+                speech.add_citation(item["label"])
+
+        return {"tool": "recall_memory", "items": result_items}
 
     async def _propose_forget(self, args: dict, turn, deps) -> dict:
         """Propose forgetting a memory."""
-        return {"action_id": "act_127", "kind": "forget"}
+        from app.protocol.errors import DomainError
+        from app.protocol.views import ActionView, ActionLine
+
+        # Require identity
+        if not turn.session.patient_id:
+            raise DomainError("IDENTITY_REQUIRED", "Must be identified to forget")
+
+        label = args.get("label", "")
+
+        # Resolve item from turn.issued_labels (label → (kind, item_id))
+        issued_labels = getattr(turn, "issued_labels", {})
+        if label not in issued_labels:
+            raise DomainError("TOOL_ARGS_INVALID", f"Unknown label: {label}")
+
+        kind, item_id = issued_labels[label]
+
+        # Normalize item reference for _execute_forget: profile facts already
+        # carry a "profile:"/"family:" prefix; soft memories need "soft:".
+        if kind in ("soft", "memory"):
+            item_ref = item_id if str(item_id).startswith("soft:") else f"soft:{item_id}"
+        else:
+            item_ref = str(item_id)
+
+        # Get item display text
+        item_text = ""
+        if kind == "profile":
+            # Fetch from profile_store
+            profile_store = getattr(deps, "profile_store", None)
+            if profile_store:
+                context = await profile_store.get_context(turn.session.patient_id)
+                facts = context.facts()
+                for fact_id, fact_text in facts:
+                    if fact_id == item_id:
+                        item_text = fact_text
+                        break
+        elif kind in ("soft", "memory"):
+            # Fetch from soft_memory
+            soft_memory = getattr(deps, "soft_memory", None)
+            if soft_memory:
+                memory_item = await soft_memory.get(turn.session.patient_id, item_id)
+                if memory_item:
+                    item_text = memory_item.text
+
+        if not item_text:
+            item_text = label
+
+        # Build payload
+        payload = {
+            "item_id": item_ref,
+            "kind": kind,
+        }
+
+        # Build view
+        lang = self._reply_lang(turn)
+        lines = []
+        lines.append(ActionLine(label="项目" if lang == "zh" else ("項目" if lang == "yue" else "Item"), value=item_text))
+
+        title = "確認刪除" if lang == "yue" else ("确认删除" if lang == "zh" else "Confirm deletion")
+        view = self._new_view("forget", title, lines)
+
+        # Propose via action_service
+        action_service = getattr(deps, "action_service", None)
+        if not action_service:
+            raise DomainError("TOOL_FAILED", "Action service not available")
+
+        pending = await action_service.propose(turn.session, "forget", payload, view)
+        self._fill_view(pending)
+
+        # Emit action_proposed event
+        await turn.emit("action_proposed", {"action": pending.view.model_dump()})
+
+        # Build vars
+        vars_dict = {
+            "item": item_text,
+        }
+
+        return {
+            "tool": "propose_forget",
+            "action_id": pending.action_id,
+            "kind": "forget",
+            "vars": vars_dict,
+        }
 
     async def _decline(self, args: dict, turn, deps) -> dict:
         """Decline to answer (medical advice or out of scope)."""
-        return {"reason": args.get("reason", "medical_advice")}
+        return {"tool": "decline", "reason": args.get("reason", "medical_advice")}
 
