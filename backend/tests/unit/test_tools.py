@@ -524,6 +524,46 @@ def test_build_system_prompt_basic():
     assert "14:30" in prompt
 
 
+def test_system_prompt_forbids_inventing_appointment_times():
+    """Production case: the model offered "9点、9点半还是10点" without ever
+    calling find_available_slots. The rule has to be in the global prompt."""
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="zh",
+        skill_name="booking",
+        skill_sop="SOP text",
+    )
+
+    assert "find_available_slots" in prompt
+    assert "Never state, offer, or list an appointment date or time" in prompt
+
+
+def test_booking_sop_drives_the_full_flow():
+    """The booking SOP must name the four facts to collect, the readback, and
+    the ban on offering untooled times."""
+    from pathlib import Path
+
+    from app.agent.skills import load_skills
+
+    backend_dir = Path(__file__).parent.parent.parent
+    sop = load_skills(backend_dir / "skills")["booking"].sop
+
+    for fact in ("WHO", "WHERE", "WHAT service", "WHEN"):
+        assert fact in sop, f"SOP does not collect {fact}"
+    assert "identify_patient" in sop
+    assert "propose_booking" in sop
+    assert "presses Confirm" in sop
+    assert "find_available_slots did not return" in sop
+
+
 def test_language_directive_per_language():
     """Each reply language states its script and forbids the other two."""
     from app.agent.prompts import build_language_directive

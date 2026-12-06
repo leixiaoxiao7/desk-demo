@@ -20,7 +20,7 @@ from app.observability.trace import Span, Trace
 from app.protocol.errors import DomainError, ProviderError
 from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
-from app.voice.language import decide_langs, detect_lang, is_short
+from app.voice.language import correct_asr_lang, decide_langs, detect_lang, is_short
 from app.voice.normalize import normalize_transcript
 from app.voice.script import transcript_display_text
 from app.voice.speech import SpeechOutput
@@ -330,23 +330,16 @@ class TurnPipeline:
                     turn.trace.lang["asr_reported"] = result.lang
                     turn.trace.transcript = redact_pii(result.text)
                     asr_reported = result.lang
-                    # Correct ASR misidentification using character heuristics.
-                    # Only override when there's strong evidence:
-                    # 1. ASR said zh-CN but Cantonese markers present → yue
-                    # 2. ASR said zh-HK but simplified-only chars (no Cantonese markers) → zh
-                    if self.session.lang_mode == "auto" and text and asr_reported in ("yue", "zh"):
-                        script_lang = detect_lang(text)
-                        # Only override zh → yue if Cantonese markers detected
-                        if asr_reported == "zh" and script_lang == "yue":
-                            # Check for strong Cantonese evidence (not just Traditional chars)
-                            from app.voice.language import YUE_MARKERS, YUE_WORDS
-                            has_yue_markers = any(c in YUE_MARKERS for c in text)
-                            has_yue_words = any(w in text for w in YUE_WORDS)
-                            if has_yue_markers or has_yue_words:
-                                asr_reported = "yue"
-                        # Only override yue → zh if simplified-only detected
-                        elif asr_reported == "yue" and script_lang == "zh":
-                            asr_reported = "zh"
+                    # Correct the recognizer's Chinese label from script
+                    # evidence, and keep an established Mandarin/Cantonese
+                    # conversation from flipping on a turn that carries no
+                    # evidence for the other dialect.
+                    if self.session.lang_mode == "auto":
+                        asr_reported = correct_asr_lang(
+                            asr_reported, text, self.session.last_user_lang
+                        )
+                        if asr_reported != result.lang:
+                            turn.trace.lang["asr_corrected"] = asr_reported
 
                     # Transcript display script follows the language the caller
                     # spoke, mirroring the assistant display rule (Mandarin →

@@ -121,7 +121,7 @@ async def seed_database(db_path: Path, reset: bool = False) -> None:
 def main():
     parser = argparse.ArgumentParser(description="Seed the database with demo data")
     parser.add_argument("--reset", action="store_true", help="Clear existing data before seeding")
-    parser.add_argument("--db", type=str, default="data/clinic.db", help="Database path")
+    parser.add_argument("--db", type=str, default="data/voicedesk.db", help="Database path")
     args = parser.parse_args()
 
     db_path = backend_dir / args.db

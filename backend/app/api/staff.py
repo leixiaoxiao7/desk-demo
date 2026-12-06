@@ -740,6 +740,87 @@ def _mask_patient_phone(patient: dict[str, Any]) -> None:
         del patient["phone"]
 
 
+_RELATION_ZH: dict[str, str] = {
+    "self": "本人",
+    "mother": "母亲",
+    "father": "父亲",
+    "son": "儿子",
+    "daughter": "女儿",
+    "spouse": "配偶",
+    "sibling": "兄弟姐妹",
+    "other": "其他",
+}
+
+
+def _parse_reading_aliases(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, str):
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError:
+            return {}
+    if isinstance(raw, dict):
+        return raw
+    return {}
+
+
+async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] | None:
+    """If patient is a dependent (e.g. son on mother's account), return account linkage."""
+    aliases = _parse_reading_aliases(patient_row.get("reading_aliases"))
+    member_id = aliases.get("linked_member_id")
+    if not member_id:
+        return None
+
+    fm = await deps.repo.execute(
+        "SELECT member_id, patient_id, relation, name_zh, name_en FROM family_members WHERE member_id = ?",
+        (member_id,),
+        fetch_one=True,
+    )
+    if not fm:
+        return None
+
+    acc = await deps.repo.execute(
+        "SELECT patient_id, name_zh, preferred_call FROM patients WHERE patient_id = ?",
+        (fm["patient_id"],),
+        fetch_one=True,
+    )
+    if not acc:
+        return None
+
+    rel = fm["relation"]
+    rel_zh = _RELATION_ZH.get(rel, rel)
+    acc_name = acc.get("preferred_call") or acc.get("name_zh") or acc["patient_id"]
+    return {
+        "account_patient_id": acc["patient_id"],
+        "account_name": acc_name,
+        "relation_to_account": rel,
+        "relation_label": rel_zh,
+        "summary": f"{acc_name} · {rel_zh}",
+        "member_id": member_id,
+    }
+
+
+async def _profile_and_memory_facts(deps, patient_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    profile_facts: list[dict[str, Any]] = []
+    memory_facts: list[dict[str, Any]] = []
+
+    try:
+        ctx = await deps.profile_store.get_context(patient_id)
+        if ctx:
+            for i, (item_id, text) in enumerate(ctx.facts()):
+                profile_facts.append({"label": f"P{i + 1}", "item_id": item_id, "text": text})
+    except Exception as e:
+        logger.warning(f"Profile facts for {patient_id}: {e}")
+
+    try:
+        memories = await deps.soft_memory.list(patient_id)
+        for i, hit in enumerate(memories):
+            memory_facts.append({"label": f"M{i + 1}", "id": hit.id, "text": hit.text})
+    except Exception as e:
+        logger.warning(f"Memory list for {patient_id}: {e}")
+
+    return profile_facts, memory_facts
+
+
 async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
     """Load patient profile, family, appointments, and relationship graph for staff UI."""
     rows = await deps.repo.execute(
@@ -748,8 +829,18 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
     if not rows:
         raise HTTPException(status_code=404, detail="Patient not found")
 
-    patient = dict(rows[0])
+    patient_row = dict(rows[0])
+    household = await _household_link(deps, patient_row)
+
+    patient = dict(patient_row)
     _mask_patient_phone(patient)
+    # Hide internal linkage key from API consumers; household block carries the relationship.
+    aliases = _parse_reading_aliases(patient.get("reading_aliases"))
+    if "linked_member_id" in aliases:
+        public_aliases = {k: v for k, v in aliases.items() if k != "linked_member_id"}
+        patient["reading_aliases"] = public_aliases
+
+    profile_facts, memory_facts = await _profile_and_memory_facts(deps, patient_id)
 
     family = await deps.repo.execute(
         "SELECT * FROM family_members WHERE patient_id = ? ORDER BY created_at",
@@ -777,14 +868,33 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
     center_name = patient.get("preferred_call") or patient.get("name_zh") or patient.get("name_en") or "本人"
     links: list[dict[str, Any]] = []
 
-    for fm in family:
+    if household:
         links.append({
+            "link_id": household["account_patient_id"],
+            "kind": "household_account",
+            "relation": household["relation_to_account"],
+            "name": household["account_name"],
+            "patient_id": household["account_patient_id"],
+        })
+
+    for fm in family:
+        link_entry: dict[str, Any] = {
             "link_id": fm["member_id"],
             "kind": "family_profile",
             "relation": fm["relation"],
             "name": fm.get("name_zh") or fm.get("name_en") or "未命名",
             "member_id": fm["member_id"],
-        })
+        }
+        # Link son/daughter profile row when seeded (e.g. P0003 ↔ F0001)
+        dep = await deps.repo.execute(
+            """SELECT patient_id FROM patients
+               WHERE reading_aliases LIKE ?""",
+            (f'%\"linked_member_id\": \"{fm["member_id"]}\"%',),
+            fetch_one=True,
+        )
+        if dep:
+            link_entry["linked_patient_id"] = dep["patient_id"]
+        links.append(link_entry)
 
     seen_proxy: set[tuple[str, str]] = set()
     for apt in appointments:
@@ -814,6 +924,9 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
         "patient": patient,
         "family": family,
         "appointments": appointments,
+        "household": household,
+        "profile_facts": profile_facts,
+        "memory_facts": memory_facts,
         "relationships": {
             "center": {
                 "patient_id": patient_id,
@@ -837,6 +950,7 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
 
     try:
         sql = """SELECT patient_id, phone, name_zh, name_en, preferred_call, lang_pref, created_at,
+                        reading_aliases,
                         (SELECT COUNT(*) FROM family_members fm WHERE fm.patient_id = patients.patient_id)
                             AS family_count,
                         (SELECT COUNT(*) FROM appointments a WHERE a.patient_id = patients.patient_id
@@ -857,6 +971,10 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
         patients = []
         for row in rows:
             item = dict(row)
+            household = await _household_link(deps, item)
+            if household:
+                item["household_summary"] = household["summary"]
+            item.pop("reading_aliases", None)
             _mask_patient_phone(item)
             patients.append(item)
 

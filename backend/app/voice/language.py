@@ -49,6 +49,13 @@ ZH_WORDS = (
     "可以吗",
     "說",
     "说",
+    # Possessive 的 after a pronoun. Written Cantonese uses 嘅 (我嘅/你嘅/佢嘅),
+    # so these are high-precision Mandarin markers even in Traditional script.
+    "我的",
+    "你的",
+    "您的",
+    "他的",
+    "她的",
 )
 
 # Traditional Chinese characters (not used in simplified)
@@ -133,6 +140,55 @@ def _has_cjk(text: str) -> bool:
     return any("一" <= c <= "鿿" for c in text)
 
 
+def has_yue_evidence(text: str) -> bool:
+    """True when the text carries positive Cantonese evidence.
+
+    Traditional script alone does not count: the zh-HK recognizer
+    transcribes Mandarin speech in Traditional characters too.
+    """
+    return any(c in YUE_MARKERS for c in text) or any(w in text for w in YUE_WORDS)
+
+
+def has_zh_evidence(text: str) -> bool:
+    """True when the text carries positive Mandarin evidence."""
+    return any(c in SIMP_ONLY for c in text) or any(w in text for w in ZH_WORDS)
+
+
+def correct_asr_lang(
+    asr_reported: Lang | None, text: str, prior_lang: Lang | None
+) -> Lang | None:
+    """Correct the recognizer's Chinese label using script evidence.
+
+    The zh-HK and zh-CN recognizers both mislabel the other dialect, and
+    zh-HK renders Mandarin speech in Traditional characters. So:
+
+    1. Labelled Mandarin but Cantonese markers present → Cantonese.
+    2. Labelled Cantonese but simplified chars or Mandarin grammar → Mandarin.
+    3. Labelled as the dialect the conversation is *not* in, with no positive
+       evidence for it → keep the conversation's language. Without this a
+       single Traditional-rendered Mandarin turn flips the whole call.
+    """
+    if asr_reported not in ("yue", "zh") or not text:
+        return asr_reported
+
+    yue_evidence = has_yue_evidence(text)
+    zh_evidence = has_zh_evidence(text)
+
+    if asr_reported == "zh" and yue_evidence and not zh_evidence:
+        return "yue"
+    if asr_reported == "yue" and zh_evidence and not yue_evidence:
+        return "zh"
+
+    # No positive evidence for a switch: stay with the established language.
+    if prior_lang in ("yue", "zh") and asr_reported != prior_lang:
+        if asr_reported == "yue" and not yue_evidence:
+            return prior_lang
+        if asr_reported == "zh" and not zh_evidence:
+            return prior_lang
+
+    return asr_reported
+
+
 def is_short(text: str) -> bool:
     """Check if text is too short for reliable language detection.
 
@@ -199,20 +255,16 @@ def decide_langs(
         # If ASR said Mandarin but Cantonese markers present, correct to
         # Cantonese. Require actual Cantonese markers — Traditional script
         # alone can be Mandarin transcribed by the zh-HK recognizer.
-        if asr_reported == "zh" and heuristic == "yue":
-            has_yue = any(c in YUE_MARKERS for c in text) or any(
-                w in text for w in YUE_WORDS
-            )
-            if has_yue:
-                spoken = "yue"
+        if asr_reported == "zh" and heuristic == "yue" and has_yue_evidence(text):
+            spoken = "yue"
         # Mirror correction: ASR said Cantonese but the script is clearly
         # Mandarin (simplified chars or Mandarin grammar words). The zh-HK
         # recognizer can win on accented Mandarin speech.
-        if asr_reported == "yue" and heuristic == "zh":
-            has_simp = any(c in SIMP_ONLY for c in text)
-            has_zh_words = any(w in text for w in ZH_WORDS)
-            if has_simp or has_zh_words:
-                spoken = "zh"
+        if asr_reported == "yue" and heuristic == "zh" and has_zh_evidence(text):
+            spoken = "zh"
+        # Switching an established Mandarin/Cantonese conversation needs
+        # positive evidence for the new dialect, not just Traditional script.
+        spoken = correct_asr_lang(spoken, text, prev_reply) or spoken
         if is_short(text) and prev_reply:
             return spoken, prev_reply, conflict
         return spoken, spoken, conflict

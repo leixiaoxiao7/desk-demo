@@ -52,6 +52,9 @@
                 <span class="row-sub">
                   ****{{ p.phone_last4 }} · {{ p.patient_id }}
                 </span>
+                <span v-if="p.household_summary" class="row-household">
+                  与 {{ p.household_summary }}
+                </span>
               </span>
               <span class="row-badges">
                 <span v-if="p.family_count" class="mini-pill">家属 {{ p.family_count }}</span>
@@ -82,6 +85,37 @@
               </p>
             </div>
           </header>
+
+          <div v-if="detail.household" class="household-banner">
+            家庭关系：登记账户
+            <strong>{{ detail.household.account_name }}</strong>
+            （{{ detail.household.account_patient_id }}），本人为
+            <strong>{{ detail.household.relation_label }}</strong>
+          </div>
+
+          <div class="section cite-section">
+            <h3>档案事实 P#</h3>
+            <p class="cite-hint">AI 可引用标签回答「你是谁」「电话尾号」等已确认档案。</p>
+            <ul v-if="detail.profile_facts?.length" class="cite-list">
+              <li v-for="f in detail.profile_facts" :key="f.item_id">
+                <span class="cite-tag profile">{{ f.label }}</span>
+                <span class="cite-text">{{ f.text }}</span>
+              </li>
+            </ul>
+            <p v-else class="list-empty">暂无档案条目</p>
+          </div>
+
+          <div class="section cite-section">
+            <h3>长期记忆 M#</h3>
+            <p class="cite-hint">非医疗的偏好与习惯；对话中引用须带 [M#] 标签。</p>
+            <ul v-if="detail.memory_facts?.length" class="cite-list">
+              <li v-for="m in detail.memory_facts" :key="m.id">
+                <span class="cite-tag memory">{{ m.label }}</span>
+                <span class="cite-text">{{ m.text }}</span>
+              </li>
+            </ul>
+            <p v-else class="list-empty">暂无记忆（可运行 seed_memory 写入演示数据）</p>
+          </div>
 
           <div class="section">
             <h3>基本信息</h3>
@@ -132,7 +166,18 @@
                       <span class="node-tag">{{ formatRelation(link.relation) }}</span>
                       <span class="node-name">{{ link.name }}</span>
                       <span class="node-meta">
-                        <template v-if="link.kind === 'family_profile'">档案家属</template>
+                        <template v-if="link.kind === 'household_account'">登记账户</template>
+                        <template v-else-if="link.kind === 'family_profile'">
+                          档案家属
+                          <button
+                            v-if="link.linked_patient_id"
+                            type="button"
+                            class="link-btn"
+                            @click.stop="selectPatient(link.linked_patient_id)"
+                          >
+                            打开档案 {{ link.linked_patient_id }}
+                          </button>
+                        </template>
                         <template v-else>代约 · {{ link.appointment_ref }}</template>
                       </span>
                     </div>
@@ -195,6 +240,7 @@ interface PatientListItem {
   family_count: number;
   upcoming_count: number;
   created_at: string;
+  household_summary?: string;
 }
 
 interface PatientDetail {
@@ -223,6 +269,15 @@ interface PatientDetail {
     service_name: string;
     status: string;
   }>;
+  household?: {
+    account_patient_id: string;
+    account_name: string;
+    relation_to_account: string;
+    relation_label: string;
+    summary: string;
+  };
+  profile_facts?: Array<{ label: string; item_id: string; text: string }>;
+  memory_facts?: Array<{ label: string; id: string; text: string }>;
   relationships: {
     center: { patient_id: string; name: string; relation: string };
     links: Array<{
@@ -231,6 +286,8 @@ interface PatientDetail {
       relation: string;
       name: string;
       member_id?: string;
+      linked_patient_id?: string;
+      patient_id?: string;
       appointment_ref?: string;
     }>;
   };
@@ -686,6 +743,84 @@ onMounted(async () => {
   border-style: dashed;
   background: #fffbeb;
   border-color: #fcd34d;
+}
+
+.node.related.household_account {
+  background: #eff6ff;
+  border-color: #3b82f6;
+}
+
+.household-banner {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  background: #eff6ff;
+  border: 1px solid #bfdbfe;
+  border-radius: 0.65rem;
+  font-size: 0.82rem;
+  color: #1e3a5f;
+}
+
+.row-household {
+  display: block;
+  font-size: 0.68rem;
+  color: #2563eb;
+  margin-top: 0.15rem;
+}
+
+.cite-section .cite-hint {
+  font-size: 0.72rem;
+  color: #78908b;
+  margin: -0.35rem 0 0.75rem;
+}
+
+.cite-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.cite-list li {
+  display: flex;
+  gap: 0.6rem;
+  align-items: flex-start;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid #eef4f2;
+  font-size: 0.82rem;
+}
+
+.cite-tag {
+  flex-shrink: 0;
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 0.15rem 0.45rem;
+  border-radius: 0.35rem;
+  font-family: ui-monospace, monospace;
+}
+
+.cite-tag.profile {
+  background: #e0f2fe;
+  color: #0369a1;
+}
+
+.cite-tag.memory {
+  background: #fef3c7;
+  color: #92400e;
+}
+
+.cite-text {
+  color: #334f4a;
+  line-height: 1.45;
+}
+
+.link-btn {
+  margin-left: 0.35rem;
+  padding: 0;
+  border: none;
+  background: none;
+  color: #0f766e;
+  font-size: 0.68rem;
+  cursor: pointer;
+  text-decoration: underline;
 }
 
 .node-tag {

@@ -6,7 +6,7 @@
     "name_en": "Chan Siu Ming",
     "preferred_call": "陳先生",
     "spelling_note": "耳東陳，大小嘅小，明天嘅明",
-    "reading_aliases": {},
+    "reading_aliases": {"陳小明": "陳小銘"},
     "lang_pref": "yue",
     "consent_memory": true,
     "family": []
@@ -32,5 +32,51 @@
         "proxy_confirmed_at": "2026-11-20T10:00"
       }
     ]
+  },
+  {
+    "patient_id": "P0003",
+    "phone": "68880001",
+    "name_zh": "李子軒",
+    "name_en": "Lee Tsz Hin",
+    "preferred_call": "子軒",
+    "spelling_note": "木子李，子女嘅子，軒昂嘅軒",
+    "reading_aliases": {"linked_member_id": "F0001"},
+    "lang_pref": "yue",
+    "consent_memory": true,
+    "family": []
+  },
+  {
+    "patient_id": "P0004",
+    "phone": "92223333",
+    "name_zh": "何美芳",
+    "name_en": "Ho Mei Fong",
+    "preferred_call": "芳姐",
+    "spelling_note": "人可何，美麗嘅美，芬芳嘅芳",
+    "reading_aliases": {},
+    "lang_pref": "zh",
+    "consent_memory": true,
+    "family": [
+      {
+        "member_id": "F0002",
+        "relation": "mother",
+        "name_zh": "何婆婆",
+        "name_en": "Mrs Ho",
+        "spelling_note": "人可何，婆婆嘅婆",
+        "reading_aliases": {},
+        "proxy_confirmed_at": "2026-10-15T09:30"
+      }
+    ]
+  },
+  {
+    "patient_id": "P0005",
+    "phone": "51234567",
+    "name_zh": "鄭家豪",
+    "name_en": "Cheng Ka Ho",
+    "preferred_call": "豪哥",
+    "spelling_note": "鄭字旁嘅鄭，家庭嘅家，豪邁嘅豪",
+    "reading_aliases": {},
+    "lang_pref": "yue",
+    "consent_memory": true,
+    "family": []
   }
 ]

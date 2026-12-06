@@ -1,11 +1,27 @@
-"""Integration test: VAD auto-send with pre-roll."""
+"""Integration test: VAD auto-send with pre-roll.
+
+Two paths are covered:
+  * VAD on  — the browser sends ``audio_start`` carrying a pre-roll buffer so
+              the first syllable is not clipped.
+  * VAD off — the browser streams binary audio frames between ``audio_start``
+              and ``audio_end`` (plain push-to-talk).
+
+Both clips must exceed the 300 ms accidental-tap guard in ``app/api/ws.py``;
+a shorter clip is intentionally dropped and produces no turn at all.
+"""
 import base64
 
 import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
+from app.protocol.frames import KIND_CLIENT_AUDIO, pack_frame
 from tests.integration.conftest import recv_json
+
+# 500 ms of 16 kHz mono PCM16 = 16000 bytes. Comfortably above the 300 ms
+# guard, so the pipeline treats it as a real attempt rather than a stray tap.
+CLIP_BYTES = 16000
+FRAME_BYTES = 640  # 20 ms per frame, matching the browser capture chunk
 
 
 def _hello():
@@ -65,6 +81,15 @@ def _drain_hello(websocket):
     return [recv_json(websocket) for _ in range(3)]
 
 
+def _stream_audio(websocket, total_bytes: int) -> None:
+    """Push ``total_bytes`` of PCM16 as client binary frames."""
+    seq = 0
+    for offset in range(0, total_bytes, FRAME_BYTES):
+        chunk = b"\x00" * min(FRAME_BYTES, total_bytes - offset)
+        websocket.send_bytes(pack_frame(KIND_CLIENT_AUDIO, 0, seq, 0, chunk))
+        seq += 1
+
+
 def _collect_until_turn_summary(websocket):
     """Collect turn events through completion."""
     seen = []
@@ -101,9 +126,9 @@ async def test_vad_auto_send_with_pre_roll(monkeypatch):
             assert hello_ack["type"] == "hello_ack"
             assert hello_ack["payload"]["capabilities"]["barge_in_vad"] is True
 
-            # Send 200 ms pre-roll (6400 bytes = 10 frames at 640 bytes).
-            pre_roll = b"\x00" * 6400
-            websocket.send_json(_audio_start_with_pre_roll(pre_roll))
+            # Pre-roll only: the guard must still see a clip long enough to
+            # count as a real attempt.
+            websocket.send_json(_audio_start_with_pre_roll(b"\x00" * CLIP_BYTES))
             websocket.send_json(_audio_end())
 
             summary, seen = _collect_until_turn_summary(websocket)
@@ -125,8 +150,37 @@ async def test_vad_flag_off_behavior_unchanged(monkeypatch):
             capabilities = hello_ack["payload"].get("capabilities", {})
             assert capabilities.get("barge_in_vad", False) is False
 
+            # Push-to-talk: audio arrives as binary frames, not pre-roll.
             websocket.send_json(_audio_start())
+            _stream_audio(websocket, CLIP_BYTES)
             websocket.send_json(_audio_end())
 
             summary, seen = _collect_until_turn_summary(websocket)
             _assert_completed_turn(summary, seen)
+
+
+@pytest.mark.asyncio
+async def test_short_clip_is_dropped_without_a_turn(monkeypatch):
+    """A sub-300 ms clip is an accidental tap: no turn, no hang.
+
+    This is the regression that used to block the whole suite: the server
+    silently skipped the clip and the helper waited forever for a turn that
+    was never created.
+    """
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "enable_barge_in_vad", False)
+
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as websocket:
+            websocket.send_json(_hello())
+            _drain_hello(websocket)
+
+            # 200 ms — below the guard.
+            websocket.send_json(_audio_start())
+            _stream_audio(websocket, 6400)
+            websocket.send_json(_audio_end())
+
+            # The socket must stay open and silent rather than emit a turn.
+            with pytest.raises(AssertionError, match="No frame arrived"):
+                recv_json(websocket, timeout=1.0)

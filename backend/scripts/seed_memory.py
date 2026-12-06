@@ -9,44 +9,57 @@ from pathlib import Path
 backend_dir = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(backend_dir))
 
+from app.config import Settings
 from app.domain.repo import Repository
 from app.memory.mock_memory import MockSoftMemory
+from app.providers.factory import ProviderFactory
 
 
-async def seed_soft_memories(data_path: Path, backend: str = "mock") -> None:
-    """Seed soft memories into the specified backend.
-
-    Args:
-        data_path: Path to seed_soft_memories.json
-        backend: Memory backend to use ('mock' or 'local')
-    """
-    # Load seed data
+async def seed_soft_memories(
+    data_path: Path, backend: str = "local", db_path: Path | None = None
+) -> None:
+    """Seed soft memories into the specified backend."""
     with open(data_path) as f:
         seed_data = json.load(f)
 
     if backend == "mock":
-        # Mock backend: in-memory, ephemeral
         memory = MockSoftMemory()
-
         for patient_id, memories in seed_data.items():
             for text in memories:
-                # Add as if from a turn (user text only, no assistant)
                 await memory.add_turn(patient_id, text, "")
                 print(f"  Added for {patient_id}: {text}")
-
-        print(f"✓ Seeded {sum(len(v) for v in seed_data.values())} memories for {len(seed_data)} patients (mock)")
-
-    elif backend == "local":
-        # Local backend: requires DB and embedder
-        # Note: This needs embedder setup which is typically in providers
-        # For now, just document the approach
-        print("Local backend seeding requires embedder and LLM configuration.")
-        print("Run after providers are configured in T13/T20.")
+        print(
+            f"✓ Seeded {sum(len(v) for v in seed_data.values())} memories "
+            f"for {len(seed_data)} patients (mock)"
+        )
         return
 
-    else:
-        print(f"Unknown backend: {backend}")
-        sys.exit(1)
+    if backend == "local":
+        if db_path is None:
+            db_path = backend_dir / "data" / "voicedesk.db"
+        repo = Repository(db_path)
+        await repo.initialize()
+
+        settings = Settings()
+        factory = ProviderFactory(settings)
+        embedder = factory.create_embedder()
+        from app.memory.local_adapter import LocalMemoryAdapter
+
+        memory = LocalMemoryAdapter(repo, embedder, llm=None)
+
+        total = 0
+        for patient_id, memories in seed_data.items():
+            for text in memories:
+                await memory.add_turn(patient_id, text, "")
+                print(f"  Added for {patient_id}: {text}")
+                total += 1
+
+        print(f"✓ Seeded {total} memories for {len(seed_data)} patients into {db_path}")
+        await repo.close()
+        return
+
+    print(f"Unknown backend: {backend}")
+    sys.exit(1)
 
 
 def main():
@@ -54,7 +67,7 @@ def main():
     parser.add_argument(
         "--backend",
         type=str,
-        default="mock",
+        default="local",
         choices=["mock", "local"],
         help="Memory backend (mock or local)",
     )
@@ -64,6 +77,12 @@ def main():
         default="data/seed_soft_memories.json",
         help="Path to seed data JSON",
     )
+    parser.add_argument(
+        "--db",
+        type=str,
+        default="data/voicedesk.db",
+        help="SQLite path for local backend",
+    )
     args = parser.parse_args()
 
     data_path = backend_dir / args.data
@@ -71,7 +90,8 @@ def main():
         print(f"Error: {data_path} not found")
         sys.exit(1)
 
-    asyncio.run(seed_soft_memories(data_path, args.backend))
+    db_path = backend_dir / args.db
+    asyncio.run(seed_soft_memories(data_path, args.backend, db_path))
 
 
 if __name__ == "__main__":

@@ -1,7 +1,39 @@
 """Tests for language detection and reply language selection."""
 import pytest
 
-from app.voice.language import decide_langs, detect_lang, is_short
+from app.voice.language import correct_asr_lang, decide_langs, detect_lang, is_short
+
+
+class TestCorrectAsrLang:
+    """The zh-HK recognizer renders Mandarin speech in Traditional characters
+    and often labels it "yue". Traditional script alone must not flip an
+    established Mandarin conversation to Cantonese."""
+
+    def test_mandarin_mislabelled_yue_keeps_mandarin(self):
+        """Production case: 8 Mandarin turns, then this turn flipped the call."""
+        text = "小朋友叫雷德貴，我的聯絡號碼是12345678。"
+        assert correct_asr_lang("yue", text, "zh") == "zh"
+
+    def test_bare_traditional_no_evidence_keeps_prior(self):
+        assert correct_asr_lang("yue", "你好，我想預約醫生", "zh") == "zh"
+
+    def test_real_cantonese_still_switches(self):
+        """Positive Cantonese evidence must still win."""
+        assert correct_asr_lang("yue", "我想睇醫生呀", "zh") == "yue"
+        assert correct_asr_lang("zh", "我哋想預約", "yue") == "yue"
+
+    def test_real_mandarin_switches_from_cantonese(self):
+        assert correct_asr_lang("zh", "我想预约医生", "yue") == "zh"
+
+    def test_first_turn_keeps_asr_label(self):
+        """No established language: trust the recognizer."""
+        assert correct_asr_lang("yue", "你好，我想預約醫生", None) == "yue"
+        assert correct_asr_lang("zh", "你好", None) == "zh"
+
+    def test_english_and_empty_passthrough(self):
+        assert correct_asr_lang("en", "Hello there", "zh") == "en"
+        assert correct_asr_lang(None, "whatever", "zh") is None
+        assert correct_asr_lang("yue", "", "zh") == "yue"
 
 
 class TestDetectLang:
