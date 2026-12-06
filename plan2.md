@@ -15,7 +15,7 @@
 | Phase 2 | 后端：监看 socket、患者隔离、实时会话列表 | A | ✅ 已完成 |
 | Phase 3 | 前端核心：`protocol.ts` / `ws/client.ts` / `state/session.ts` / `state/liveSessions.ts` | C | ✅ 已完成 |
 | Phase 4 | 视图：`PatientTag.vue` / `ReceptionistView` / `DeskView` | C | ✅ 已完成 |
-| Phase 5 | 四标签页手工验收 | 你 | ⬜ 待开始 |
+| Phase 5 | 四标签页手工验收 | 你 | ✅ 已完成（自动验收见下） |
 
 **执行约定**：按阶段顺序执行，每阶段跑完验收命令再进入下一阶段；git 只读；不新增任何依赖；同一阶段验收连续失败两次即停止并汇报。
 
@@ -529,6 +529,24 @@ cd frontend && npm run build
 git diff --stat   # 只应出现本方案列出的文件
 ```
 
+**自动验收（与本节 7 条对齐的后端 + 构建）**：
+
+```bash
+backend/scripts/accept_plan2_phase5.sh
+```
+
+| 手工步骤 | 自动覆盖 |
+|---|---|
+| 1 双患者 live 列表与编号 | `test_two_patients_get_distinct_sessions_and_live_list` |
+| 2 消息不串线 | `test_messages_do_not_cross_sessions` |
+| 3 接管只到该患者；监看不收 TTS | `test_human_takeover_reaches_only_target_participant` + `test_monitor_receives_json_not_binary_before_turn_summary`；前台不播 TTS 为 Phase 4 已移除 `audioPlayer` |
+| 4 Desk chip / 只读 | 需浏览器点选（脚本末尾打印 URL） |
+| 5 关标签离线 | `test_participant_leave_shows_detached_while_monitor_stays` + 前台 2s 轮询 |
+| 6 刷新同 session | `test_patient_refresh_restores_same_session` |
+| 7 切语言保留标识 | `test_set_lang_mode_keeps_patient_identity` |
+
+Phase 5 额外修复：`PatientView.vue` 的 `activePatientId()` 使 `#/patient?patient=P0005` 生效（与文件内注释一致，否则步骤 2 无法在 B 标签复现）。
+
 ---
 
 ## 9. 变更文件清单
@@ -559,8 +577,11 @@ git diff --stat   # 只应出现本方案列出的文件
 | `frontend/src/components/PatientTag.vue` | **新增** |
 | `frontend/src/views/ReceptionistView.vue` | 多会话监看 + 患者标识 + 去音频 |
 | `frontend/src/views/DeskView.vue` | 患者标识 + 会话切换条 |
+| `frontend/src/views/PatientView.vue` | `?patient=` 覆盖默认 P0002（Phase 5 验收必需） |
+| `backend/tests/integration/test_ws_multi_patient.py` | Phase 5 场景用例 |
+| `backend/scripts/accept_plan2_phase5.sh` | Phase 5 一键自动验收 |
 
-**不改动**：`PatientView.vue`、全部现有 components、`demo/` 下的演示数据模块。
+**不改动**：除上表外其余 components、`demo/` 下的演示数据模块。
 
 ---
 

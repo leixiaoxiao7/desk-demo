@@ -207,3 +207,159 @@ def test_monitor_unknown_session_closes_4404(two_patients):
             with pytest.raises(WebSocketDisconnect) as exc:
                 recv_json(ws)
             assert exc.value.code == 4404
+
+
+def _text_input(text: str) -> dict:
+    return {
+        "type": "text_input",
+        "id": "test-text",
+        "ts": 1234567890001,
+        "turn_no": None,
+        "payload": {"text": text},
+    }
+
+
+def _human_takeover(enabled: bool) -> dict:
+    return {
+        "type": "human_takeover",
+        "id": "test-takeover",
+        "ts": 1234567890002,
+        "turn_no": None,
+        "payload": {"enabled": enabled},
+    }
+
+
+def _set_lang_mode(lang_mode: str) -> dict:
+    return {
+        "type": "set_lang_mode",
+        "id": "test-lang",
+        "ts": 1234567890003,
+        "turn_no": None,
+        "payload": {"lang_mode": lang_mode},
+    }
+
+
+def _resume_patient_handshake(ws, session_id: str) -> None:
+    ws.send_json(_hello(session_id=session_id))
+    ack = recv_json(ws)
+    assert ack["type"] == "hello_ack"
+    assert ack["payload"]["session_id"] == session_id
+    assert ack["payload"]["restored"] is True
+
+
+def _assert_no_matching_event(
+    ws,
+    event_type: str,
+    predicate,
+    *,
+    attempts: int = 4,
+    timeout: float = 0.35,
+) -> None:
+    """Other session sockets should stay quiet; short timeouts avoid hanging."""
+    for _ in range(attempts):
+        try:
+            msg = recv_json(ws, timeout=timeout)
+        except AssertionError:
+            return
+        if msg.get("type") == event_type and predicate(msg):
+            raise AssertionError(f"unexpected {event_type}: {msg}")
+
+
+def test_messages_do_not_cross_sessions(two_patients):
+    """Phase 5 checklist #2: patient A traffic must not appear on B's monitor."""
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as p2:
+            sid2 = _consume_patient_portal_handshake(p2)
+        with client.websocket_connect(f"/ws?patient={P0005}") as p5:
+            sid5 = _consume_patient_portal_handshake(p5)
+
+        with client.websocket_connect(f"/ws?patient={P0002}&sid={sid2}") as p2, client.websocket_connect(
+            f"/ws?patient={P0005}&sid={sid5}",
+        ) as p5, client.websocket_connect(f"/ws?sid={sid2}&role=monitor") as m2, client.websocket_connect(
+            f"/ws?sid={sid5}&role=monitor",
+        ) as m5:
+            _resume_patient_handshake(p2, sid2)
+            recv_until(p2, "conversation_snapshot")
+            _resume_patient_handshake(p5, sid5)
+            recv_until(p5, "conversation_snapshot")
+            _monitor_handshake(m2)
+            _monitor_handshake(m5)
+
+            p2.send_json(_text_input("MSG-P2-ONLY"))
+            recv_until(m2, "transcript_final")
+            _assert_no_matching_event(
+                m5,
+                "transcript_final",
+                lambda m: m.get("payload", {}).get("text") == "MSG-P2-ONLY",
+            )
+
+            p5.send_json(_text_input("MSG-P5-ONLY"))
+            recv_until(m5, "transcript_final")
+            _assert_no_matching_event(
+                m2,
+                "transcript_final",
+                lambda m: m.get("payload", {}).get("text") == "MSG-P5-ONLY",
+            )
+
+
+def test_human_takeover_reaches_only_target_participant(two_patients):
+    """Phase 5 checklist #3 (backend path): staff message via monitor hits one patient."""
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as p2:
+            sid2 = _consume_patient_portal_handshake(p2)
+        with client.websocket_connect(f"/ws?patient={P0005}") as p5:
+            sid5 = _consume_patient_portal_handshake(p5)
+
+        with client.websocket_connect(f"/ws?patient={P0002}&sid={sid2}") as p2, client.websocket_connect(
+            f"/ws?patient={P0005}&sid={sid5}",
+        ) as p5, client.websocket_connect(f"/ws?sid={sid5}&role=monitor") as staff:
+            _resume_patient_handshake(p2, sid2)
+            recv_until(p2, "conversation_snapshot")
+            _resume_patient_handshake(p5, sid5)
+            recv_until(p5, "conversation_snapshot")
+            _monitor_handshake(staff)
+
+            staff.send_json(_human_takeover(True))
+            staff.send_json(_text_input("前台人工消息"))
+
+            msg5, _seen5 = recv_until(p5, "assistant_sentence")
+            assert "前台人工消息" in msg5["payload"]["display_text"]
+
+            _assert_no_matching_event(
+                p2,
+                "assistant_sentence",
+                lambda m: "前台人工消息" in (m.get("payload", {}).get("display_text") or ""),
+            )
+
+
+def test_patient_refresh_restores_same_session(two_patients):
+    """Phase 5 checklist #6: reconnect keeps session id; live list stays one row."""
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as ws:
+            sid2 = _consume_patient_portal_handshake(ws)
+
+        rows = [r for r in client.get("/api/staff/live-sessions").json()["sessions"] if r["patient_id"] == P0002]
+        assert len(rows) == 1
+        assert rows[0]["session_id"] == sid2
+
+        with client.websocket_connect(f"/ws?patient={P0002}&sid={sid2}") as ws:
+            _resume_patient_handshake(ws, sid2)
+            recv_until(ws, "conversation_snapshot")
+
+        rows = [r for r in client.get("/api/staff/live-sessions").json()["sessions"] if r["patient_id"] == P0002]
+        assert len(rows) == 1
+        assert rows[0]["session_id"] == sid2
+
+
+def test_set_lang_mode_keeps_patient_identity(two_patients):
+    """Phase 5 checklist #7: language switch state still carries patient profile."""
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as ws:
+            sid2 = _consume_patient_portal_handshake(ws)
+            ws.send_json(_set_lang_mode("yue"))
+            st, _seen = recv_until(ws, "state")
+            patient = st["payload"]["patient"]
+            assert patient["patient_id"] == P0002
+            assert patient["name"] == "李美儀"
+            assert "phone" not in patient
+            assert sid2

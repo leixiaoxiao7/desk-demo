@@ -347,6 +347,7 @@ import {
   patientDataLoading,
   patientRecord,
 } from "../api/patient";
+import { readUrlParam } from "../ws/client";
 
 /**
  * The portal stands in for a signed-in patient, so the agent gets that
@@ -354,6 +355,10 @@ import {
  * in the URL overrides it; the id must exist in the backend `patients` table.
  */
 const SIGNED_IN_PATIENT_ID = "P0002";
+
+function activePatientId(): string {
+  return readUrlParam("patient") ?? SIGNED_IN_PATIENT_ID;
+}
 
 const greetingName = computed(
   () =>
@@ -480,7 +485,7 @@ function formatSlot(start: string): string {
 }
 
 function refreshPatientData() {
-  loadPatientData(SIGNED_IN_PATIENT_ID);
+  loadPatientData(activePatientId());
 }
 
 const expandedCall = ref<number | null>(null);
@@ -650,7 +655,7 @@ watch(
 );
 
 onMounted(async () => {
-  connectSession("auto", SIGNED_IN_PATIENT_ID);
+  connectSession("auto", activePatientId());
   refreshPatientData();
 
   // Initialize audio
