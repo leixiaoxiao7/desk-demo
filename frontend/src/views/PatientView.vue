@@ -75,7 +75,12 @@
         <div class="card-header">
           <span class="title">当前对话</span>
           <div class="header-right">
-            <button class="new-session-btn" type="button" @click="startNewSession">新会话</button>
+            <button
+              class="new-session-btn end"
+              type="button"
+              :disabled="!state.connected || !!state.ended"
+              @click="onEndSession"
+            >结束会话</button>
             <span class="status"><span class="dot online"></span> AI 在线</span>
           </div>
         </div>
@@ -190,7 +195,10 @@
             <strong>{{ callTopic(call) }}</strong>
             <span class="vd-pill ok">{{ expandedCall === call.endedAt ? "收起" : "查看" }}</span>
           </button>
-          <div class="h-sub">{{ callTimeLabel(call) }} · {{ call.messages.length }} 条消息</div>
+          <div class="h-sub">
+            {{ callTimeLabel(call) }} · {{ call.messages.length }} 条消息
+            <span v-if="call.endedBy" class="vd-pill end-by">{{ call.endedBy === "staff" ? "前台结束" : "您结束" }}</span>
+          </div>
           <div v-if="expandedCall === call.endedAt" class="h-transcript">
             <div
               v-for="(msg, idx) in call.messages"
@@ -198,7 +206,13 @@
               class="h-line"
               :class="msg.role"
             >
-              <span class="h-role">{{ msg.role === "user" ? "您" : "AI" }}</span>
+              <span class="h-role">{{
+                msg.role === "user"
+                  ? "您"
+                  : msg.senderType === "human"
+                    ? "前台"
+                    : "AI"
+              }}</span>
               <span class="h-text">{{ msg.text }}</span>
             </div>
           </div>
@@ -283,7 +297,10 @@
         :class="{ active: activeTab === tab.key }"
         @click="activeTab = tab.key"
       >
-        <span class="icon">{{ tab.icon }}</span>{{ tab.label }}
+        <span class="icon-wrap">
+          <span class="icon">{{ tab.icon }}</span>
+          <span v-if="tab.key === 'messages' && hasNewArchive" class="tab-dot" />
+        </span>{{ tab.label }}
       </button>
     </nav>
   </div>
@@ -295,8 +312,9 @@ import {
   archivedCalls,
   confirmAction as confirm,
   connectSession,
+  endSession,
   getSessionId,
-  resetCall,
+  lastEndedNotice,
   sendText,
   state,
   type ArchivedCall,
@@ -357,6 +375,8 @@ const tabs: Array<{ key: TabKey; label: string; icon: string }> = [
 ];
 
 const activeTab = ref<TabKey>("home");
+const hasNewArchive = ref(false);
+let lastToastNoticeSid: string | null = null;
 
 const pageTitle = computed(() => {
   switch (activeTab.value) {
@@ -454,19 +474,18 @@ function refreshPatientData() {
   loadPatientData(SIGNED_IN_PATIENT_ID);
 }
 
-// 新会话: same reset as the desk view's "New Call" — the finished
-// conversation is archived and shows up under 最近通话 below.
 const expandedCall = ref<number | null>(null);
 
-function startNewSession() {
+function onEndSession() {
+  if (!window.confirm("结束本次会话？对话将存档到「消息」，并为您开启新会话。")) {
+    return;
+  }
   if (isRecording.value || isStarting.value) {
     audioCapture.cancelRecording();
     isRecording.value = false;
   }
   audioPlayer.stop();
-  resetCall();
-  expandedCall.value = null;
-  showToast("已开启新会话");
+  endSession("patient");
 }
 
 function toggleCall(endedAt: number) {
@@ -571,7 +590,31 @@ function modifyAction() {
 // shows up without a page reload.
 watch(activeTab, (tab) => {
   if (tab === "appointments" || tab === "profile") refreshPatientData();
+  if (tab === "messages") hasNewArchive.value = false;
 });
+
+watch(
+  () => state.helloAck.sessionId,
+  (sid) => {
+    if (!sid) return;
+    const n = lastEndedNotice.value;
+    if (!n || n.sessionId === sid || n.sessionId === lastToastNoticeSid) return;
+    showToast(
+      n.endedBy === "staff"
+        ? "前台已结束本次会话，已存档到「消息」"
+        : "会话已结束，已存档到「消息」",
+    );
+    hasNewArchive.value = true;
+    lastToastNoticeSid = n.sessionId;
+  },
+);
+
+watch(
+  () => state.ended,
+  (ended) => {
+    if (ended) audioPlayer.stop();
+  },
+);
 
 // A pending action that disappears was just confirmed or cancelled, which is
 // exactly when the appointments table changed.
@@ -848,8 +891,33 @@ onUnmounted(() => {
   cursor: pointer;
 }
 
-.new-session-btn:active {
+.new-session-btn:active:not(:disabled) {
   background: rgba(15, 118, 110, 0.1);
+}
+
+.new-session-btn.end:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.icon-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.tab-dot {
+  position: absolute;
+  top: -2px;
+  right: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ef4444;
+}
+
+.h-sub .vd-pill.end-by {
+  margin-left: 6px;
+  vertical-align: middle;
 }
 
 .messages {

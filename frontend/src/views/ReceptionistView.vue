@@ -11,7 +11,7 @@
       </div>
       <div class="session-info">
         <div class="info-box">
-          <span class="dot" :class="{ online: state.connected }"></span>
+          <span class="dot" :class="{ online: state.connected && !state.ended }"></span>
           <div class="text">
             <small>SESSION</small>
             <strong>{{ displaySessionId }}</strong>
@@ -20,7 +20,7 @@
         <div class="info-box">
           <strong>{{ formatDuration(sessionDuration) }}</strong>
         </div>
-        <button class="btn-end" @click="endCall">结束通话</button>
+        <button class="btn-end" :disabled="!!state.ended" @click="endCall">结束通话</button>
       </div>
     </header>
 
@@ -137,6 +137,7 @@
             <span class="title">实时对话</span>
             <span class="meta">自动滚动 · Turn {{ state.currentTurn.turnNo || 0 }}</span>
           </div>
+          <SessionEndedBanner />
           <!-- 【会话数据】已接入 WebSocket -->
           <div class="messages">
             <div
@@ -170,8 +171,8 @@
               <p class="details">{{ state.pending.lines.map(l => `${l.label}: ${l.value}`).join(' · ') }}</p>
             </div>
             <div class="card-actions">
-              <button class="btn-write" @click="confirmAction">写入档案</button>
-              <button class="btn-modify" @click="cancelPending">取消</button>
+              <button class="btn-write" :disabled="!!state.ended" @click="confirmAction">写入档案</button>
+              <button class="btn-modify" :disabled="!!state.ended" @click="cancelPending">取消</button>
             </div>
           </div>
         </div>
@@ -179,10 +180,15 @@
         <div class="quick-actions">
           <h3>快捷操作</h3>
           <div class="action-buttons">
-            <button class="btn-takeover" :class="{ active: isTakenOver }" @click="takeOver">
+            <button
+              class="btn-takeover"
+              :class="{ active: isTakenOver }"
+              :disabled="!!state.ended"
+              @click="takeOver"
+            >
               接管对话
             </button>
-            <button class="btn-end-danger" @click="endCall">结束通话</button>
+            <button class="btn-end-danger" :disabled="!!state.ended" @click="endCall">结束通话</button>
           </div>
         </div>
 
@@ -301,8 +307,8 @@
     <div v-if="toastMessage" class="demo-toast">{{ toastMessage }}</div>
 
     <footer class="status-bar">
-      <span class="dot" :class="{ online: state.connected }"></span>
-      <span class="text">{{ state.connected ? '已连接' : '未连接' }}</span>
+      <span class="dot" :class="{ online: state.connected && !state.ended }"></span>
+      <span class="text">{{ connectionStatusText }}</span>
       <span class="text muted">后端 ws://localhost:8000</span>
       <span class="text muted">Session {{ displaySessionId }}</span>
       <span class="text muted sync-hint">同一会话 · 患者端实时同步</span>
@@ -311,10 +317,11 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover } from "../state/session";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
+import SessionEndedBanner from "../components/SessionEndedBanner.vue";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
 import PatientSearchPanel from "../components/PatientSearchPanel.vue";
 import DoctorsPanel from "../components/DoctorsPanel.vue";
@@ -367,6 +374,11 @@ const displaySessionId = computed(() => {
   return sid ? sid.substring(0, 8) : 'N/A';
 });
 
+const connectionStatusText = computed(() => {
+  if (state.ended) return "会话已结束";
+  return state.connected ? "已连接" : "未连接";
+});
+
 function isCurrentSession(_callId: string): boolean {
   // 演示队列 Q-001 对应当前王女士会话；与 WebSocket session id 解耦
   return _callId === "Q-001";
@@ -415,6 +427,25 @@ function confirmAction() {
 function cancelPending() {
   cancelAction();
 }
+
+watch(
+  () => state.ended,
+  (ended) => {
+    if (ended) {
+      audioPlayer.stop();
+      isTakenOver.value = false;
+    }
+  },
+);
+
+watch(
+  () => state.helloAck.sessionId,
+  () => {
+    sessionDuration.value = 0;
+    isTakenOver.value = false;
+    takeoverMessage.value = "";
+  },
+);
 
 onMounted(async () => {
   connectSession();
@@ -1098,6 +1129,13 @@ onUnmounted(() => {
   font-weight: 700;
   cursor: pointer;
   white-space: nowrap;
+}
+
+.card-actions button:disabled,
+.action-buttons button:disabled,
+.btn-end:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .btn-write {

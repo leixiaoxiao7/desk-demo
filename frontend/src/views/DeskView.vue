@@ -14,6 +14,7 @@
         </div>
 
         <HandoffBanner />
+        <SessionEndedBanner />
         <ActionCard />
         <ConversationPanel />
         <MicButton />
@@ -58,6 +59,7 @@ import TextInput from "../components/TextInput.vue";
 import MicButton from "../components/MicButton.vue";
 import ActionCard from "../components/ActionCard.vue";
 import HandoffBanner from "../components/HandoffBanner.vue";
+import SessionEndedBanner from "../components/SessionEndedBanner.vue";
 import SourcesPanel from "../components/SourcesPanel.vue";
 import MemoryPanel from "../components/MemoryPanel.vue";
 import TraceInspector from "../components/TraceInspector.vue";
@@ -84,6 +86,13 @@ watch(
     }
     lastTraceCount = newCount;
   }
+);
+
+watch(
+  () => state.ended,
+  (ended) => {
+    if (ended) audioPlayer.stop();
+  },
 );
 
 onMounted(async () => {
