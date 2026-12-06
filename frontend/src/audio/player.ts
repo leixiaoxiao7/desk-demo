@@ -3,7 +3,7 @@
  * Maintains ordered playback queue per turn, handles barge-in interruption.
  */
 
-import { getWSClient, sendPlaybackDone } from "../state/session";
+import { getWSClient, sendPlaybackDone, bargeIn, state } from "../state/session";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
 import audioCapture from "./capture";
 
@@ -219,6 +219,35 @@ class AudioPlayer {
     this.interrupted = true;
 
     // Don't send playback_done here - barge_in event handles turn cancellation
+  }
+
+  /**
+   * True while assistant audio is audible or still queued. Buffered playback
+   * outlives the server turn: the server returns to "idle" as soon as it
+   * finishes streaming, long before the last chunk finishes playing, so
+   * state.phase alone cannot be trusted for barge-in decisions.
+   */
+  get isPlayingAudio(): boolean {
+    return this.isPlaying || this.queue.size > 0;
+  }
+
+  /**
+   * Barge in from any user input (push-to-talk or text). Stops buffered
+   * playback locally and asks the server to cancel the in-flight turn so no
+   * further audio streams in. Safe when idle: sends nothing, returns false.
+   */
+  interrupt(): boolean {
+    const playing = this.isPlayingAudio;
+    const inFlight = state.phase !== "idle";
+    if (!playing && !inFlight) return false;
+
+    if (playing) {
+      this.stop();
+    }
+    // turn_no is advisory: the server cancels whatever turn is active.
+    bargeIn(state.currentTurn.turnNo ?? this.currentTurnNo ?? 0);
+    console.log(`[Player] Interrupt (playing:${playing} phase:${state.phase})`);
+    return true;
   }
 
   release(): void {

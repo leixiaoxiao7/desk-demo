@@ -5,9 +5,9 @@
       type="text"
       placeholder="Type your message..."
       @keydown.enter="handleSend"
-      :disabled="!state.connected || state.phase !== 'idle'"
+      :disabled="!state.connected"
     />
-    <button @click="handleSend" :disabled="!text.trim() || !state.connected || state.phase !== 'idle'">
+    <button @click="handleSend" :disabled="!text.trim() || !state.connected">
       Send
     </button>
   </div>
@@ -16,11 +16,14 @@
 <script setup lang="ts">
 import { ref } from "vue";
 import { state, sendText } from "../state/session";
+import audioPlayer from "../audio/player";
 
 const text = ref("");
 
 function handleSend() {
   if (!text.value.trim()) return;
+  // Barge-in: sending text stops any assistant audio still playing.
+  audioPlayer.interrupt();
   sendText(text.value);
   text.value = "";
 }

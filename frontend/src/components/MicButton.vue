@@ -55,12 +55,9 @@ async function handlePointerDown(event: PointerEvent) {
   button.setPointerCapture(event.pointerId);
   errorText.value = "";
 
-  // If assistant is speaking, barge in first
-  if (isSpeaking.value && state.currentTurn.turnNo !== null) {
-    audioPlayer.stop();
-    bargeIn(state.currentTurn.turnNo);
-    console.log("[MicButton] Barge-in triggered");
-  }
+  // If assistant audio is playing (or a turn is still in flight), barge in
+  // first so the user can talk over the reply.
+  audioPlayer.interrupt();
 
   const turnNo = state.currentTurn.turnNo || 0;
   isStarting.value = true;

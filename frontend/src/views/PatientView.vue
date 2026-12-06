@@ -293,7 +293,6 @@
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
 import {
   archivedCalls,
-  bargeIn,
   confirmAction as confirm,
   connectSession,
   getSessionId,
@@ -521,12 +520,9 @@ async function startVoice(event: PointerEvent) {
   const button = event.currentTarget as HTMLButtonElement;
   button.setPointerCapture(event.pointerId);
 
-  // Barge-in if AI is speaking
-  if (state.phase === "speaking" && state.currentTurn.turnNo !== null) {
-    audioPlayer.stop();
-    bargeIn(state.currentTurn.turnNo);
-    console.log("[PatientView] Barge-in triggered");
-  }
+  // Barge-in: stop assistant audio / in-flight turn as soon as the user
+  // pushes to talk, even if the server already finished streaming.
+  audioPlayer.interrupt();
 
   const turnNo = state.currentTurn.turnNo || 0;
   isStarting.value = true;
@@ -550,6 +546,8 @@ function stopVoice() {
 
 function sendTextInput() {
   if (!textInput.value.trim()) return;
+  // Barge-in: typing a new message stops the assistant's voice immediately.
+  audioPlayer.interrupt();
   sendText(textInput.value);
   textInput.value = "";
 }
