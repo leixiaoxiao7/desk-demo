@@ -69,6 +69,8 @@ def test_signed_in_patient_is_bound_at_connect(seeded_patient):
             state = recv_json(websocket)
             assert state["type"] == "state"
             assert state["payload"]["patient"]["name"] == "李美儀"
+            assert state["payload"]["patient"]["patient_id"] == "P0002"
+            assert "phone" not in state["payload"]["patient"]
 
             identified, _seen = recv_until(websocket, "patient_identified")
             assert identified["payload"]["profile"]["preferred_call"] == "李太"

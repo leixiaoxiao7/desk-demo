@@ -72,23 +72,9 @@ class RateLimiter:
 
 def _build_patient_view(patient: Any) -> dict[str, Any] | None:
     """Build the client-facing ProfileView from a profile context."""
-    if not patient:
-        return None
+    from app.protocol.views import profile_view_from_context
 
-    return {
-        "preferred_call": patient.preferred_call,
-        "name": patient.name_zh,
-        "name_en": patient.name_en,
-        "family": [
-            {
-                "relation": m.relation,
-                "name": m.name_zh or m.name_en or "",
-            }
-            for m in patient.family
-        ],
-        "consent_memory": patient.consent_memory,
-        "lang_pref": patient.lang_pref,
-    }
+    return profile_view_from_context(patient)
 
 
 async def _load_memory_items(deps: Any, patient_id: str) -> list[dict[str, Any]]:

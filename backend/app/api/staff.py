@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app import clock
 from app.deps import get_deps
+from app.protocol.views import profile_view_from_context
 
 logger = logging.getLogger(__name__)
 
@@ -136,17 +137,7 @@ async def get_session_detail(session_id: str) -> dict[str, Any]:
             try:
                 patient = await deps.profile_store.get_context(detail["session"]["patient_id"])
                 if patient:
-                    patient_view = {
-                        "preferred_call": patient.preferred_call,
-                        "name": patient.name_zh,
-                        "name_en": patient.name_en,
-                        "family": [
-                            {"relation": m.relation, "name": m.name_zh or m.name_en or ""}
-                            for m in patient.family
-                        ],
-                        "consent_memory": patient.consent_memory,
-                        "lang_pref": patient.lang_pref,
-                    }
+                    patient_view = profile_view_from_context(patient)
             except Exception as e:
                 logger.warning(f"Failed to load patient context: {e}")
 
@@ -319,17 +310,7 @@ async def update_patient(patient_id: str, request: UpdatePatientRequest) -> dict
 
         # Load updated profile
         patient = await deps.profile_store.get_context(patient_id)
-        profile_view = {
-            "preferred_call": patient.preferred_call,
-            "name": patient.name_zh,
-            "name_en": patient.name_en,
-            "family": [
-                {"relation": m.relation, "name": m.name_zh or m.name_en or ""}
-                for m in patient.family
-            ],
-            "consent_memory": patient.consent_memory,
-            "lang_pref": patient.lang_pref,
-        }
+        profile_view = profile_view_from_context(patient)
 
         return {"ok": True, "profile": profile_view}
 
@@ -361,17 +342,7 @@ async def _push_patient_update_to_sessions(patient_id: str, deps) -> None:
         if not patient:
             return
 
-        profile_view = {
-            "preferred_call": patient.preferred_call,
-            "name": patient.name_zh,
-            "name_en": patient.name_en,
-            "family": [
-                {"relation": m.relation, "name": m.name_zh or m.name_en or ""}
-                for m in patient.family
-            ],
-            "consent_memory": patient.consent_memory,
-            "lang_pref": patient.lang_pref,
-        }
+        profile_view = profile_view_from_context(patient)
 
         # Iterate through active sessions
         for session_id in list(registry._sessions.keys()):

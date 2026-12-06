@@ -18,6 +18,7 @@ from app.agent.state import GraphState
 from app.memory.privacy import filter as filter_for_memory, redact_pii
 from app.observability.trace import Span, Trace
 from app.protocol.errors import DomainError, ProviderError
+from app.protocol.views import profile_view_from_context
 from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
 from app.voice.language import correct_asr_lang, decide_langs, detect_lang, is_short
@@ -667,7 +668,7 @@ class TurnPipeline:
             "phase": phase,
             "lang_mode": self.session.lang_mode,
             "reply_lang": self.session.last_user_lang or "yue",
-            "patient": self.session.patient.model_dump() if self.session.patient else None,
+            "patient": profile_view_from_context(self.session.patient),
             "pending": self.session.pending,
         }
 

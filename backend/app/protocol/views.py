@@ -39,6 +39,7 @@ class ActionView(BaseModel):
 class ProfileView(BaseModel):
     """Confirmed patient profile view."""
 
+    patient_id: str | None = None
     preferred_call: str | None = None
     name: str | None = None
     name_en: str | None = None
@@ -68,3 +69,21 @@ class TurnSummary(BaseModel):
     cost_usd_est: float | None = None
     flags: list[str] = Field(default_factory=list)
     error_code: str | None = None
+
+
+def profile_view_from_context(ctx) -> dict | None:
+    """Client-facing profile for a PatientContext. Never includes the phone."""
+    if not ctx:
+        return None
+    return {
+        "patient_id": getattr(ctx, "patient_id", None),
+        "preferred_call": ctx.preferred_call,
+        "name": ctx.name_zh,
+        "name_en": ctx.name_en,
+        "family": [
+            {"relation": m.relation, "name": m.name_zh or m.name_en or ""}
+            for m in ctx.family
+        ],
+        "consent_memory": ctx.consent_memory,
+        "lang_pref": ctx.lang_pref,
+    }

@@ -5,7 +5,10 @@ and decide_terminal per TECH_PLAN §7.7.
 """
 from __future__ import annotations
 
+import logging
 from typing import Literal
+
+logger = logging.getLogger(__name__)
 
 from pydantic import BaseModel, Field
 
@@ -712,6 +715,21 @@ class ToolRegistry:
 
         # Set session.patient_id
         turn.session.patient_id = patient["patient_id"]
+
+        try:
+            from app.protocol.views import profile_view_from_context
+
+            ctx = await deps.profile_store.get_context(patient["patient_id"])
+            if ctx:
+                turn.session.patient = ctx
+                await deps.session_repo.update_session_patient(
+                    turn.session.session_id, patient["patient_id"]
+                )
+                await turn.emit(
+                    "patient_identified", {"profile": profile_view_from_context(ctx)}
+                )
+        except Exception:
+            logger.warning("Failed to publish identified patient", exc_info=True)
 
         # Return result
         return {
