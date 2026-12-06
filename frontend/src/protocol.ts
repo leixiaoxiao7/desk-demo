@@ -189,6 +189,10 @@ export interface PlaybackDonePayload {
 
 export interface PingPayload {}
 
+export interface EndSessionPayload {
+  ended_by: "patient" | "staff";
+}
+
 // ====================
 // Server events
 // ====================
@@ -309,6 +313,12 @@ export interface ErrorPayload {
 
 export interface PongPayload {}
 
+export interface SessionEndedPayload {
+  session_id: string;
+  ended_by: "patient" | "staff";
+  ended_at: string;
+}
+
 // ====================
 // Event type constants
 // ====================
@@ -326,6 +336,7 @@ export const CLIENT_EVENTS = new Set([
   "memory_delete",
   "playback_done",
   "ping",
+  "end_session",
 ]);
 
 export const SERVER_EVENTS = new Set([
@@ -349,6 +360,7 @@ export const SERVER_EVENTS = new Set([
   "conversation_snapshot",
   "error",
   "pong",
+  "session_ended",
 ]);
 
 // ====================
@@ -360,6 +372,7 @@ export const ErrorCode = {
   BAD_EVENT: "BAD_EVENT",
   UNKNOWN_EVENT_TYPE: "UNKNOWN_EVENT_TYPE",
   HELLO_REQUIRED: "HELLO_REQUIRED",
+  SESSION_ENDED: "SESSION_ENDED",
   NOT_RECORDING: "NOT_RECORDING",
   AUDIO_TOO_LONG: "AUDIO_TOO_LONG",
   TEXT_TOO_LONG: "TEXT_TOO_LONG",

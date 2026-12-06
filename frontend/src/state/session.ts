@@ -4,7 +4,13 @@
  */
 
 import { reactive, ref } from "vue";
-import { WSClient, clearStoredSessionId } from "../ws/client";
+import {
+  WSClient,
+  clearStoredSessionId,
+  rememberSessionId,
+  stripUrlSessionId,
+  SESSION_ID_KEY,
+} from "../ws/client";
 import type {
   Envelope,
   ProfileView,
@@ -29,6 +35,13 @@ export interface Message {
   turnNo?: number | null; // -1 = optimistic human reply pending server ack
   /** Sender type: "ai" for AI agent, "human" for human receptionist, undefined for user/legacy */
   senderType?: "ai" | "human";
+}
+
+export interface SessionEndInfo {
+  sessionId: string;
+  endedBy: "patient" | "staff" | "unknown";
+  endedAt: string;
+  messageCount: number;
 }
 
 // Session state
@@ -72,6 +85,8 @@ export interface SessionState {
 
   // Errors
   lastError: { code: string; message: string; retryable: boolean; turnNo: number | null } | null;
+
+  ended: SessionEndInfo | null;
 }
 
 const initialState = (): SessionState => ({
@@ -101,9 +116,16 @@ const initialState = (): SessionState => ({
   traces: [],
   handoff: null,
   lastError: null,
+  ended: null,
 });
 
 const state = reactive<SessionState>(initialState());
+
+export const lastEndedNotice = ref<SessionEndInfo | null>(null);
+
+let endingLocally = false;
+let endFallbackTimer: number | null = null;
+let pendingFollowSid: string | null = null;
 
 const wsClient = new WSClient();
 
@@ -157,9 +179,40 @@ function dispatchServerEvent(envelope: Envelope): void {
           lang: payload.lang,
         });
       }
+      if (
+        lastEndedNotice.value &&
+        lastEndedNotice.value.sessionId !== state.helloAck.sessionId
+      ) {
+        lastEndedNotice.value = null;
+      }
       state.currentTurn.transcriptPartial = "";
       state.currentTurn.turnNo = turn_no;
       break;
+
+    case "session_ended": {
+      if (payload.session_id !== state.helloAck.sessionId) break;
+      const endedBy =
+        (payload.ended_by as SessionEndInfo["endedBy"]) || "unknown";
+      const endedAt = payload.ended_at as string;
+      const info: SessionEndInfo = {
+        sessionId: payload.session_id,
+        endedBy,
+        endedAt,
+        messageCount: state.conversation.length,
+      };
+      state.ended = info;
+      lastEndedNotice.value = info;
+      if (endingLocally) {
+        finishLocalEnd(endedBy, endedAt);
+      } else {
+        wsClient.disconnect();
+        state.connected = false;
+        if (pendingFollowSid) {
+          followSession(pendingFollowSid);
+        }
+      }
+      break;
+    }
 
     case "route_selected":
       state.currentTurn.routeSelected = {
@@ -341,6 +394,7 @@ export interface ArchivedCall {
   sessionId: string | null;
   endedAt: number;
   messages: Message[];
+  endedBy?: string;
 }
 
 const ARCHIVE_KEY = "voice_desk_call_archive";
@@ -360,22 +414,75 @@ function loadArchive(): ArchivedCall[] {
 /** Newest first. */
 export const archivedCalls = ref<ArchivedCall[]>(loadArchive());
 
-function archiveCurrentCall(): void {
+window.addEventListener("storage", (e) => {
+  if (e.key === ARCHIVE_KEY) archivedCalls.value = loadArchive();
+  if (e.key === SESSION_ID_KEY && e.newValue) {
+    if (state.ended || !state.helloAck.sessionId) followSession(e.newValue);
+    else pendingFollowSid = e.newValue;
+  }
+});
+
+function archiveCurrentCall(endedBy?: string): void {
   if (state.conversation.length === 0) return;
 
   const entry: ArchivedCall = {
     sessionId: state.helloAck.sessionId,
     endedAt: Date.now(),
     messages: state.conversation.map((m) => ({ ...m })),
+    ...(endedBy ? { endedBy } : {}),
   };
 
-  archivedCalls.value = [entry, ...archivedCalls.value].slice(0, ARCHIVE_LIMIT);
+  const archive = loadArchive().filter((c) => c.sessionId !== entry.sessionId);
+  archive.unshift(entry);
+  const trimmed = archive.slice(0, ARCHIVE_LIMIT);
+  archivedCalls.value = trimmed;
 
   try {
-    localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archivedCalls.value));
+    localStorage.setItem(ARCHIVE_KEY, JSON.stringify(trimmed));
   } catch (err) {
     console.warn("[Session] Failed to persist call archive:", err);
   }
+}
+
+function finishLocalEnd(
+  endedBy: SessionEndInfo["endedBy"],
+  _endedAt: string,
+): void {
+  if (endFallbackTimer !== null) {
+    clearTimeout(endFallbackTimer);
+    endFallbackTimer = null;
+  }
+  endingLocally = false;
+  archiveCurrentCall(endedBy === "unknown" ? undefined : endedBy);
+  clearStoredSessionId();
+  stripUrlSessionId();
+  wsClient.disconnect();
+  const langMode = state.langMode;
+  Object.assign(state, initialState());
+  state.langMode = langMode;
+  setTimeout(() => wsClient.connect(langMode), 100);
+}
+
+function followSession(sid: string): void {
+  if (sid === state.helloAck.sessionId) return;
+  wsClient.disconnect();
+  rememberSessionId(sid);
+  stripUrlSessionId();
+  const langMode = state.langMode;
+  Object.assign(state, initialState());
+  state.langMode = langMode;
+  wsClient.connect(langMode);
+  pendingFollowSid = null;
+}
+
+export function endSession(endedBy: "patient" | "staff"): void {
+  if (endingLocally || state.ended || !state.helloAck.sessionId) return;
+  endingLocally = true;
+  wsClient.send("end_session", { ended_by: endedBy });
+  endFallbackTimer = window.setTimeout(
+    () => finishLocalEnd(endedBy, new Date().toISOString()),
+    2000,
+  );
 }
 
 /**
@@ -397,16 +504,9 @@ export function resetCall(): void {
 }
 
 /**
- * Send text input.
- * Optimistically adds user message to conversation (placeholder backend
- * does not emit transcript_final for text_input, only for audio).
+ * Send text input. User bubbles come from server `transcript_final` echo.
  */
 export function sendText(text: string): void {
-  // Optimistically add user message
-  state.conversation.push({
-    role: "user",
-    text: text,
-  });
   wsClient.send("text_input", { text });
 }
 

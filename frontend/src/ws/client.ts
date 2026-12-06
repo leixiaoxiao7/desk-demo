@@ -35,7 +35,7 @@ function readUrlSessionId(): string | null {
   return readUrlParam("sid");
 }
 
-const SESSION_ID_KEY = "voice_desk_session_id";
+export const SESSION_ID_KEY = "voice_desk_session_id";
 
 /**
  * Forget the resumable session id so the next hello starts a fresh session.
@@ -45,6 +45,39 @@ const SESSION_ID_KEY = "voice_desk_session_id";
 export function clearStoredSessionId(): void {
   sessionStorage.removeItem(SESSION_ID_KEY);
   localStorage.removeItem(SESSION_ID_KEY);
+}
+
+/** Mirror session id into both storages so all tabs share the current call pointer. */
+export function rememberSessionId(sid: string): void {
+  sessionStorage.setItem(SESSION_ID_KEY, sid);
+  localStorage.setItem(SESSION_ID_KEY, sid);
+}
+
+/** Drop `sid` from the URL so buildUrl/sendHello cannot re-attach to a stale session. */
+export function stripUrlSessionId(): void {
+  const search = new URLSearchParams(location.search);
+  if (search.has("sid")) {
+    search.delete("sid");
+    const qs = search.toString();
+    history.replaceState(
+      null,
+      "",
+      `${location.pathname}${qs ? `?${qs}` : ""}${location.hash}`,
+    );
+  }
+
+  const raw = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
+  const q = raw.indexOf("?");
+  if (q === -1) return;
+
+  const pathPart = raw.slice(0, q);
+  const hashParams = new URLSearchParams(raw.slice(q + 1));
+  if (!hashParams.has("sid")) return;
+
+  hashParams.delete("sid");
+  const newQuery = hashParams.toString();
+  const newHash = `#${pathPart}${newQuery ? `?${newQuery}` : ""}`;
+  history.replaceState(null, "", `${location.pathname}${location.search}${newHash}`);
 }
 
 export class WSClient {
@@ -212,13 +245,13 @@ export class WSClient {
 
   /**
    * Send hello as the first message after connection.
-   * Includes session_id from URL parameter (priority) or sessionStorage for session resume.
+   * Includes session_id from URL parameter (priority) or localStorage for session resume.
    */
   private sendHello(langMode: string): void {
-    // Priority: URL parameter > sessionStorage
+    // Priority: URL parameter > localStorage (shared across tabs) > sessionStorage
     const urlSessionId = readUrlSessionId();
     const storedSessionId =
-      sessionStorage.getItem(SESSION_ID_KEY) || localStorage.getItem(SESSION_ID_KEY);
+      localStorage.getItem(SESSION_ID_KEY) || sessionStorage.getItem(SESSION_ID_KEY);
     const sessionId = urlSessionId || storedSessionId;
 
     const payload: Record<string, any> = {
