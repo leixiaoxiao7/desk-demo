@@ -45,6 +45,7 @@ class SessionState:
     pending: Any = None  # ActionView if any
     offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
     human_takeover: bool = False  # True when human receptionist has taken over
+    ended: bool = False
 
 
 class SessionRuntime:
@@ -75,6 +76,8 @@ class SessionRuntime:
         if deps is None:
             from app.deps import get_deps
             deps = get_deps()
+
+        self._deps = deps
 
         # Create history
         if history is None:
@@ -203,6 +206,35 @@ class SessionRuntime:
 
         # Use the pipeline's direct speech method (we'll add this next)
         await self.pipeline.send_human_reply(text)
+
+    async def end(self, ended_by: str) -> bool:
+        """End the session for every attached client; False if already ended."""
+        if self.state.ended:
+            return False
+        self.state.ended = True
+        await self.cancel_current_turn()
+        self.state.pending = None
+        self.state.human_takeover = False
+
+        import time
+        import uuid
+
+        from app import clock
+
+        ended_at = clock.now().isoformat()
+        sid = self.state.session_id
+        await self._deps.session_repo.update_session_status(sid, "ended", ended_at)
+        await self._deps.session_repo.write_event(
+            sid, None, "session_ended", {"ended_by": ended_by}, ended_at
+        )
+        await self.outbox.send_json({
+            "type": "session_ended",
+            "id": str(uuid.uuid4()),
+            "ts": int(time.time() * 1000),
+            "turn_no": None,
+            "payload": {"session_id": sid, "ended_by": ended_by, "ended_at": ended_at},
+        })
+        return True
 
     async def close(self) -> None:
         """Close the session.

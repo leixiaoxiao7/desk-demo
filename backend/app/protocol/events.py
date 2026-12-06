@@ -121,6 +121,12 @@ class HumanTakeoverPayload(BaseModel):
     enabled: bool  # True to enable human takeover, False to release
 
 
+class EndSessionPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    ended_by: Literal["patient", "staff"] = "patient"
+
+
 # ====================
 # Server Events
 # ====================
@@ -286,6 +292,14 @@ class PongPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class SessionEndedPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    session_id: str
+    ended_by: Literal["patient", "staff"]
+    ended_at: str
+
+
 # ====================
 # Event type registries
 # ====================
@@ -304,6 +318,7 @@ CLIENT_EVENTS = {
     "playback_done",
     "ping",
     "human_takeover",
+    "end_session",
 }
 
 SERVER_EVENTS = {
@@ -327,6 +342,7 @@ SERVER_EVENTS = {
     "conversation_snapshot",
     "error",
     "pong",
+    "session_ended",
 }
 
 # Payload model mapping
@@ -345,6 +361,7 @@ PAYLOAD_MODELS = {
     "playback_done": PlaybackDonePayload,
     "ping": PingPayload,
     "human_takeover": HumanTakeoverPayload,
+    "end_session": EndSessionPayload,
     # Server
     "hello_ack": HelloAckPayload,
     "state": StatePayload,
@@ -366,4 +383,5 @@ PAYLOAD_MODELS = {
     "conversation_snapshot": ConversationSnapshotPayload,
     "error": ErrorPayload,
     "pong": PongPayload,
+    "session_ended": SessionEndedPayload,
 }

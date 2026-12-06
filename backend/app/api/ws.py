@@ -382,6 +382,8 @@ async def websocket_endpoint(
                     existing = _registry.get(requested_session_id) or _registry.get_detached(
                         requested_session_id
                     )
+                    if existing and existing.state.ended:
+                        existing = None
                     if existing:
                         # Resume from memory
                         session = existing
@@ -389,6 +391,11 @@ async def websocket_endpoint(
 
                         # Add this WebSocket to the session's outbox
                         session.outbox.add_websocket(websocket)
+
+                        deps = get_deps()
+                        if patient and not session.state.patient_id:
+                            if await bind_patient(session.state, deps, patient):
+                                await _send_patient_views(session.outbox, session.state, deps)
 
                         logger.info(f"Session {requested_session_id} resumed from memory")
 
@@ -417,7 +424,6 @@ async def websocket_endpoint(
 
                         # Replay state, patient, memory and conversation. The
                         # message log lives in the database, not on the runtime.
-                        deps = get_deps()
                         snapshot = await deps.session_repo.load_session(
                             requested_session_id
                         )
@@ -436,6 +442,9 @@ async def websocket_endpoint(
 
                     deps = get_deps()
                     snapshot = await deps.session_repo.load_session(requested_session_id)
+
+                    if snapshot and snapshot.status == "ended":
+                        snapshot = None
 
                     if snapshot:
                         # Rebuild SessionRuntime from snapshot
@@ -625,13 +634,17 @@ async def websocket_endpoint(
                 await send_error(ErrorCode.HELLO_REQUIRED, "Send hello first")
                 continue
 
+            if session.state.ended and event_type not in ("ping", "playback_done", "end_session"):
+                await send_error(ErrorCode.SESSION_ENDED, "Session has ended")
+                continue
+
             # Dispatch event. A single bad handler must not kill the whole
             # session loop (a payload field mismatch once dropped every
             # later turn), so isolate handler exceptions per message.
             try:
                 if event_type == "set_lang_mode":
                     session.state.lang_mode = payload.lang_mode
-                    await outbox.send_json({
+                    await session.outbox.send_json({
                         "type": "state",
                         "id": f"state_{time.time_ns()}",
                         "ts": int(time.time() * 1000),
@@ -640,10 +653,13 @@ async def websocket_endpoint(
                             "phase": "idle",
                             "lang_mode": session.state.lang_mode,
                             "reply_lang": None,
-                            "patient": None,
-                            "pending": None,
+                            "patient": _build_patient_view(session.state.patient),
+                            "pending": session.state.pending,
                         },
                     })
+
+                elif event_type == "end_session":
+                    await session.end(payload.ended_by)
 
                 elif event_type == "text_input":
                     if len(payload.text) > 500:
@@ -662,7 +678,7 @@ async def websocket_endpoint(
                     cancelled_turn = session.active_turn_no()
                     await session.cancel_current_turn()
                     if cancelled_turn is not None:
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "turn_cancelled",
                             "id": envelope.id,
                             "ts": int(time.time() * 1000),
@@ -736,7 +752,7 @@ async def websocket_endpoint(
                 elif event_type == "barge_in":
                     last_barge_in_ts = time.time()
                     await session.cancel_current_turn()
-                    await outbox.send_json({
+                    await session.outbox.send_json({
                         "type": "turn_cancelled",
                         "id": envelope.id,
                         "ts": int(time.time() * 1000),
@@ -772,7 +788,7 @@ async def websocket_endpoint(
                                 )
                                 if ctx:
                                     session.state.patient = ctx
-                                await _send_patient_views(outbox, session.state, deps)
+                                await _send_patient_views(session.outbox, session.state, deps)
                             except Exception:
                                 logger.warning(
                                     "Failed to refresh patient after profile confirm",
@@ -780,7 +796,7 @@ async def websocket_endpoint(
                                 )
 
                         # Emit action_result
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "action_result",
                             "id": envelope.id,
                             "ts": int(time.time() * 1000),
@@ -793,7 +809,7 @@ async def websocket_endpoint(
                         })
 
                         # Update state
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "state",
                             "id": f"state_{time.time_ns()}",
                             "ts": int(time.time() * 1000),
@@ -801,8 +817,8 @@ async def websocket_endpoint(
                             "payload": {
                                 "phase": "idle",
                                 "lang_mode": session.state.lang_mode,
-                                "reply_lang": None,
-                                "patient": session.state.patient.model_dump() if session.state.patient else None,
+                                "reply_lang": session.state.last_user_lang,
+                                "patient": _build_patient_view(session.state.patient),
                                 "pending": None,
                             },
                         })
@@ -830,7 +846,7 @@ async def websocket_endpoint(
                         session.state.pending = None
 
                         # Emit action_updated
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "action_updated",
                             "id": envelope.id,
                             "ts": int(time.time() * 1000),
@@ -842,7 +858,7 @@ async def websocket_endpoint(
                         })
 
                         # Update state
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "state",
                             "id": f"state_{time.time_ns()}",
                             "ts": int(time.time() * 1000),
@@ -850,8 +866,8 @@ async def websocket_endpoint(
                             "payload": {
                                 "phase": "idle",
                                 "lang_mode": session.state.lang_mode,
-                                "reply_lang": None,
-                                "patient": session.state.patient.model_dump() if session.state.patient else None,
+                                "reply_lang": session.state.last_user_lang,
+                                "patient": _build_patient_view(session.state.patient),
                                 "pending": None,
                             },
                         })
@@ -911,7 +927,7 @@ async def websocket_endpoint(
                             memories = []
                             patient = None
 
-                        await outbox.send_json({
+                        await session.outbox.send_json({
                             "type": "memory_updated",
                             "id": envelope.id,
                             "ts": int(time.time() * 1000),
@@ -963,8 +979,13 @@ async def websocket_endpoint(
 
             # Only detach if no more clients connected
             if len(session.outbox._websockets) == 0:
-                await _registry.detach(session.state.session_id)
-                logger.info(f"Session {session.state.session_id} detached (no clients)")
+                sid = session.state.session_id
+                if session.state.ended:
+                    await _registry.remove(sid)
+                    logger.info(f"Session {sid} removed (ended, no clients)")
+                else:
+                    await _registry.detach(sid)
+                    logger.info(f"Session {sid} detached (no clients)")
 
 
 async def shutdown_registry():

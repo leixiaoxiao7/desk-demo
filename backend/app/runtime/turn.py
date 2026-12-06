@@ -423,6 +423,7 @@ class TurnPipeline:
                 # ASR; text input has no ASR step, so without this its user
                 # messages never reach the database and are lost on resume.
                 if not inp.is_audio:
+                    await turn.emit("transcript_final", {"text": text, "lang": user_lang})
                     self._spawn_background_fn(
                         self._write_user_message(turn, text, user_lang)
                     )
