@@ -3,8 +3,8 @@
  * Dispatches all SERVER_EVENTS from the WebSocket client.
  */
 
-import { reactive } from "vue";
-import { WSClient } from "../ws/client";
+import { reactive, ref } from "vue";
+import { WSClient, clearStoredSessionId } from "../ws/client";
 import type {
   Envelope,
   ProfileView,
@@ -26,7 +26,9 @@ export interface Message {
   index?: number;
   /** Turn number from the envelope; sentence index restarts at 0 each turn,
    * so identity must be (turnNo, index), not index alone. */
-  turnNo?: number | null;
+  turnNo?: number | null; // -1 = optimistic human reply pending server ack
+  /** Sender type: "ai" for AI agent, "human" for human receptionist, undefined for user/legacy */
+  senderType?: "ai" | "human";
 }
 
 // Session state
@@ -147,12 +149,14 @@ function dispatchServerEvent(envelope: Envelope): void {
       break;
 
     case "transcript_final":
-      // Add user message to conversation
-      state.conversation.push({
-        role: "user",
-        text: payload.text,
-        lang: payload.lang,
-      });
+      // A silent clip transcribes to nothing; an empty bubble is noise.
+      if (payload.text?.trim()) {
+        state.conversation.push({
+          role: "user",
+          text: payload.text,
+          lang: payload.lang,
+        });
+      }
       state.currentTurn.transcriptPartial = "";
       state.currentTurn.turnNo = turn_no;
       break;
@@ -165,10 +169,28 @@ function dispatchServerEvent(envelope: Envelope): void {
       };
       break;
 
-    case "assistant_sentence":
+    case "assistant_sentence": {
       // Add or update assistant message. Sentence index restarts at 0
       // every turn, so match on (turn_no, index) — matching index alone
       // overwrote the previous turn's bubble instead of appending.
+      const senderType = (payload.sender_type as "ai" | "human") || "ai";
+      const provisionalIdx = state.conversation.findIndex(
+        (m) =>
+          m.role === "assistant" &&
+          m.senderType === "human" &&
+          m.turnNo === -1 &&
+          m.text === payload.display_text
+      );
+      if (provisionalIdx >= 0) {
+        const row = state.conversation[provisionalIdx];
+        row.text = payload.display_text;
+        row.lang = payload.lang;
+        row.sourceLabels = payload.source_labels;
+        row.index = payload.index;
+        row.turnNo = turn_no ?? null;
+        row.senderType = senderType;
+        break;
+      }
       const existingMsg = state.conversation.find(
         (m) =>
           m.role === "assistant" &&
@@ -178,6 +200,7 @@ function dispatchServerEvent(envelope: Envelope): void {
       if (existingMsg) {
         existingMsg.text = payload.display_text;
         existingMsg.sourceLabels = payload.source_labels;
+        existingMsg.senderType = senderType;
       } else {
         state.conversation.push({
           role: "assistant",
@@ -186,9 +209,11 @@ function dispatchServerEvent(envelope: Envelope): void {
           sourceLabels: payload.source_labels,
           index: payload.index,
           turnNo: turn_no ?? null,
+          senderType,
         });
       }
       break;
+    }
 
     case "sources":
       state.sources = payload.items;
@@ -273,6 +298,7 @@ function dispatchServerEvent(envelope: Envelope): void {
         turnNo: msg.turnNo,
         index: msg.index,
         sourceLabels: msg.sourceLabels,
+        senderType: msg.senderType || (msg.role === "assistant" ? "ai" : undefined),
       }));
       break;
 
@@ -297,18 +323,68 @@ function dispatchServerEvent(envelope: Envelope): void {
 /**
  * Connect to the server and send hello.
  * @param langMode Language mode: "auto" | "yue" | "en" | "zh"
+ * @param patientId Signed-in patient, for views that know who the caller is.
+ *   The server then loads that patient's profile and soft memories up front
+ *   instead of waiting to identify them mid-conversation.
  */
-export function connectSession(langMode: LangMode = "auto"): void {
+export function connectSession(
+  langMode: LangMode = "auto",
+  patientId: string | null = null,
+): void {
   state.langMode = langMode;
-  wsClient.connect(langMode);
+  wsClient.connect(langMode, patientId);
+}
+
+// Archived calls: "New Call" starts a fresh session, so the finished
+// conversation is kept here to stay readable after the reset.
+export interface ArchivedCall {
+  sessionId: string | null;
+  endedAt: number;
+  messages: Message[];
+}
+
+const ARCHIVE_KEY = "voice_desk_call_archive";
+const ARCHIVE_LIMIT = 20;
+
+function loadArchive(): ArchivedCall[] {
+  try {
+    const raw = localStorage.getItem(ARCHIVE_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (err) {
+    console.warn("[Session] Failed to read call archive:", err);
+    return [];
+  }
+}
+
+/** Newest first. */
+export const archivedCalls = ref<ArchivedCall[]>(loadArchive());
+
+function archiveCurrentCall(): void {
+  if (state.conversation.length === 0) return;
+
+  const entry: ArchivedCall = {
+    sessionId: state.helloAck.sessionId,
+    endedAt: Date.now(),
+    messages: state.conversation.map((m) => ({ ...m })),
+  };
+
+  archivedCalls.value = [entry, ...archivedCalls.value].slice(0, ARCHIVE_LIMIT);
+
+  try {
+    localStorage.setItem(ARCHIVE_KEY, JSON.stringify(archivedCalls.value));
+  } catch (err) {
+    console.warn("[Session] Failed to persist call archive:", err);
+  }
 }
 
 /**
- * Reset the call: clear session_id from sessionStorage, disconnect, and reconnect.
- * This is for the NewCallButton in T18.
+ * Reset the call: archive the current conversation, clear session_id from
+ * sessionStorage, disconnect, and reconnect. This is for the NewCallButton in T18.
  */
 export function resetCall(): void {
-  sessionStorage.removeItem("voice_desk_session_id");
+  archiveCurrentCall();
+  clearStoredSessionId();
   wsClient.disconnect();
 
   // Clear conversation and state
@@ -332,6 +408,27 @@ export function sendText(text: string): void {
     text: text,
   });
   wsClient.send("text_input", { text });
+}
+
+/**
+ * Send a human receptionist message (after takeover).
+ * No optimistic push: the backend bypasses AI, emits assistant_sentence
+ * with sender_type="human" (rendered on the agent side), and synthesizes TTS.
+ */
+export function sendHumanMessage(text: string): void {
+  const trimmed = text.trim();
+  if (!trimmed) return;
+
+  // Optimistic left-side bubble; server echo replaces the provisional row.
+  state.conversation.push({
+    role: "assistant",
+    text: trimmed,
+    senderType: "human",
+    turnNo: -1,
+    index: Date.now(),
+  });
+
+  wsClient.send("text_input", { text: trimmed });
 }
 
 /**
@@ -417,6 +514,13 @@ export function sendPlaybackDone(turnNo: number, firstAudioMs: number, interrupt
  */
 export function ping(): void {
   wsClient.send("ping", {});
+}
+
+/**
+ * Set human takeover mode.
+ */
+export function setHumanTakeover(enabled: boolean): void {
+  wsClient.send("human_takeover", { enabled });
 }
 
 /**

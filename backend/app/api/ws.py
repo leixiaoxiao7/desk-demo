@@ -70,10 +70,186 @@ class RateLimiter:
         return False
 
 
+def _build_patient_view(patient: Any) -> dict[str, Any] | None:
+    """Build the client-facing ProfileView from a profile context."""
+    if not patient:
+        return None
+
+    return {
+        "preferred_call": patient.preferred_call,
+        "name": patient.name_zh,
+        "name_en": patient.name_en,
+        "family": [
+            {
+                "relation": m.relation,
+                "name": m.name_zh or m.name_en or "",
+            }
+            for m in patient.family
+        ],
+        "consent_memory": patient.consent_memory,
+        "lang_pref": patient.lang_pref,
+    }
+
+
+async def _load_memory_items(deps: Any, patient_id: str) -> list[dict[str, Any]]:
+    """Load this patient's soft memories for the memory panel."""
+    try:
+        memories = await deps.soft_memory.list(patient_id)
+    except Exception:
+        logger.warning("Failed to load memory for %s", patient_id, exc_info=True)
+        return []
+
+    return [
+        {
+            "item_id": hit.id,
+            "kind": "soft",
+            "text": hit.text,
+            "created_at": hit.created_at,
+        }
+        for hit in memories
+    ]
+
+
+async def bind_patient(
+    state: SessionState, deps: Any, patient_id: str
+) -> bool:
+    """Bind a signed-in patient to the session before the first turn.
+
+    The phone front desk identifies callers mid-conversation through the
+    ``identify_patient`` tool. A patient portal already knows who is calling,
+    so without this the whole long-term memory layer (profile [P#] and soft
+    memories [M#]) stays unreachable: ``load_context`` returns nothing while
+    ``session.patient_id`` is None.
+    """
+    try:
+        context = await deps.profile_store.get_context(patient_id)
+    except Exception:
+        logger.warning("Failed to load patient %s", patient_id, exc_info=True)
+        return False
+
+    if context is None:
+        logger.warning("Session requested unknown patient %s", patient_id)
+        return False
+
+    # The profile's lang_pref is deliberately not copied into
+    # last_user_lang: decide_langs already weighs it, and seeding it would
+    # make a short first utterance ("Hello") answer in the stored language.
+    state.patient_id = patient_id
+    state.patient = context
+
+    await deps.session_repo.update_session_patient(state.session_id, patient_id)
+    logger.info("Session %s bound to patient %s", state.session_id, patient_id)
+    return True
+
+
+async def _send_patient_views(outbox: Outbox, state: SessionState, deps: Any) -> None:
+    """Push the identified profile and its memories to the client."""
+    patient_view = _build_patient_view(state.patient)
+    if not patient_view or not state.patient_id:
+        return
+
+    await outbox.send_json({
+        "type": "patient_identified",
+        "id": f"patient_{time.time_ns()}",
+        "ts": int(time.time() * 1000),
+        "turn_no": None,
+        "payload": {"profile": patient_view},
+    })
+
+    await outbox.send_json({
+        "type": "memory_updated",
+        "id": f"mem_{time.time_ns()}",
+        "ts": int(time.time() * 1000),
+        "turn_no": None,
+        "payload": {
+            "items": await _load_memory_items(deps, state.patient_id),
+            "profile": patient_view,
+        },
+    })
+
+
+async def _send_resume_views(
+    outbox: Outbox,
+    state: SessionState,
+    deps: Any,
+    messages: list[dict[str, Any]],
+) -> None:
+    """Replay state, patient, memory and conversation after a resume.
+
+    Every resume path must send all four: the client keeps no conversation
+    across page loads, so a resume without conversation_snapshot renders an
+    empty transcript even while the server still holds the history.
+    """
+    patient_view = _build_patient_view(state.patient)
+
+    await outbox.send_json({
+        "type": "state",
+        "id": f"state_{time.time_ns()}",
+        "ts": int(time.time() * 1000),
+        "turn_no": None,
+        "payload": {
+            "phase": "idle",
+            "lang_mode": state.lang_mode,
+            "reply_lang": state.last_user_lang,
+            "patient": patient_view,
+            "pending": state.pending,
+        },
+    })
+
+    if patient_view:
+        await outbox.send_json({
+            "type": "patient_identified",
+            "id": f"patient_{time.time_ns()}",
+            "ts": int(time.time() * 1000),
+            "turn_no": None,
+            "payload": {
+                "profile": patient_view,
+            },
+        })
+
+    memory_items: list[dict[str, Any]] = []
+    if state.patient_id:
+        memory_items = await _load_memory_items(deps, state.patient_id)
+
+    await outbox.send_json({
+        "type": "memory_updated",
+        "id": f"mem_{time.time_ns()}",
+        "ts": int(time.time() * 1000),
+        "turn_no": None,
+        "payload": {
+            "items": memory_items,
+            "profile": patient_view,
+        },
+    })
+
+    await outbox.send_json({
+        "type": "conversation_snapshot",
+        "id": f"conv_{time.time_ns()}",
+        "ts": int(time.time() * 1000),
+        "turn_no": None,
+        "payload": {
+            "messages": [
+                {
+                    "role": msg["role"],
+                    "text": msg["text"],
+                    "lang": msg.get("lang"),
+                    "turnNo": msg["turn_no"],
+                    "index": msg["seq"],
+                    "sourceLabels": msg.get("source_labels"),
+                }
+                for msg in messages
+            ],
+        },
+    })
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
-    sid: str | None = Query(None, description="Session ID for multi-client sharing")
+    sid: str | None = Query(None, description="Session ID for multi-client sharing"),
+    patient: str | None = Query(
+        None, description="Patient the client is signed in as (patient portal)"
+    ),
 ):
     """WebSocket endpoint for voice desk sessions."""
     await websocket.accept()
@@ -87,6 +263,7 @@ async def websocket_endpoint(
     audio_buffer: list[bytes] = []
     is_recording = False
     audio_seq_reported_error = False
+    last_barge_in_ts: float | None = None  # Track when last barge-in occurred
 
     async def send_error(code: str, message: str, retryable: bool = False):
         """Send error event."""
@@ -198,9 +375,15 @@ async def websocket_endpoint(
 
                 # Check for session resume
                 if requested_session_id:
-                    existing = _registry.get_detached(requested_session_id)
+                    # Still active (multi-client sharing via ?sid=) or detached
+                    # by a page refresh: both attach to the live runtime. Without
+                    # the active lookup, a second client rebuilt the session from
+                    # the database and replaced the running one in the registry.
+                    existing = _registry.get(requested_session_id) or _registry.get_detached(
+                        requested_session_id
+                    )
                     if existing:
-                        # Resume from memory (session was detached recently)
+                        # Resume from memory
                         session = existing
                         _registry.register(requested_session_id, session)
 
@@ -232,36 +415,24 @@ async def websocket_endpoint(
                             },
                         })
 
-                        # Send state
-                        await outbox.send_json({
-                            "type": "state",
-                            "id": f"state_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "phase": "idle",
-                                "lang_mode": session.state.lang_mode,
-                                "reply_lang": None,
-                                "patient": None,
-                                "pending": None,
-                            },
-                        })
-
-                        # Send memory_updated (empty for now)
-                        await outbox.send_json({
-                            "type": "memory_updated",
-                            "id": f"mem_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {"items": [], "profile": None},
-                        })
+                        # Replay state, patient, memory and conversation. The
+                        # message log lives in the database, not on the runtime.
+                        deps = get_deps()
+                        snapshot = await deps.session_repo.load_session(
+                            requested_session_id
+                        )
+                        await _send_resume_views(
+                            outbox,
+                            session.state,
+                            deps,
+                            snapshot.messages if snapshot else [],
+                        )
 
                         # NO greeting on resume
                         continue
 
                     # Try to restore from database
                     from app import clock
-                    from app.deps import get_deps
 
                     deps = get_deps()
                     snapshot = await deps.session_repo.load_session(requested_session_id)
@@ -277,13 +448,16 @@ async def websocket_endpoint(
                             last_user_lang=snapshot.last_user_lang,
                         )
 
-                        # Restore patient if present
+                        # Restore patient if present, otherwise fall back to
+                        # the signed-in patient this client claims.
                         if snapshot.patient_id:
                             try:
                                 state.patient_id = snapshot.patient_id
                                 state.patient = await deps.profile_store.get_context(snapshot.patient_id)
                             except Exception as e:
                                 logger.warning(f"Failed to restore patient context: {e}")
+                        elif patient:
+                            await bind_patient(state, deps, patient)
 
                         # Restore pending action (check expiry)
                         if snapshot.pending:
@@ -360,98 +534,10 @@ async def websocket_endpoint(
                             },
                         })
 
-                        # Send state
-                        patient_view = None
-                        if state.patient:
-                            patient_view = {
-                                "preferred_call": state.patient.preferred_call,
-                                "name": state.patient.name_zh,
-                                "name_en": state.patient.name_en,
-                                "family": [
-                                    {
-                                        "relation": m.relation,
-                                        "name": m.name_zh or m.name_en or "",
-                                    }
-                                    for m in state.patient.family
-                                ],
-                                "consent_memory": state.patient.consent_memory,
-                                "lang_pref": state.patient.lang_pref,
-                            }
-
-                        await outbox.send_json({
-                            "type": "state",
-                            "id": f"state_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "phase": "idle",
-                                "lang_mode": state.lang_mode,
-                                "reply_lang": state.last_user_lang,
-                                "patient": patient_view,
-                                "pending": state.pending,
-                            },
-                        })
-
-                        # Send patient_identified if patient exists
-                        if state.patient and patient_view:
-                            await outbox.send_json({
-                                "type": "patient_identified",
-                                "id": f"patient_{time.time_ns()}",
-                                "ts": int(time.time() * 1000),
-                                "turn_no": None,
-                                "payload": {
-                                    "profile": patient_view,
-                                },
-                            })
-
-                        # Send memory_updated
-                        memory_items = []
-                        if state.patient:
-                            try:
-                                memories = await deps.soft_memory.search(state.patient_id, "", top_k=10)
-                                # Build memory views
-                                for idx, (mem_id, text, score) in enumerate(memories):
-                                    memory_items.append({
-                                        "item_id": mem_id,
-                                        "kind": "soft",
-                                        "text": text,
-                                        "created_at": None,
-                                    })
-                            except Exception:
-                                pass
-
-                        await outbox.send_json({
-                            "type": "memory_updated",
-                            "id": f"mem_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "items": memory_items,
-                                "profile": patient_view if state.patient else None,
-                            },
-                        })
-
-                        # Send conversation_snapshot
-                        messages = []
-                        for msg in snapshot.messages:
-                            messages.append({
-                                "role": msg["role"],
-                                "text": msg["text"],
-                                "lang": msg.get("lang"),
-                                "turnNo": msg["turn_no"],
-                                "index": msg["seq"],
-                                "sourceLabels": msg.get("source_labels"),
-                            })
-
-                        await outbox.send_json({
-                            "type": "conversation_snapshot",
-                            "id": f"conv_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "messages": messages,
-                            },
-                        })
+                        # Send state, patient, memory and conversation
+                        await _send_resume_views(
+                            outbox, state, deps, snapshot.messages
+                        )
 
                         # NO greeting on resume
                         continue
@@ -466,12 +552,16 @@ async def websocket_endpoint(
 
                 # Create session in database
                 from app import clock
-                from app.deps import get_deps
 
                 deps = get_deps()
-                asyncio.create_task(deps.session_repo.create_session(
+                await deps.session_repo.create_session(
                     session_id, payload.lang_mode, clock.now().isoformat()
-                ))
+                )
+
+                # Patient portal: the caller is already signed in, so load
+                # their profile and memories before the first turn.
+                if patient:
+                    await bind_patient(state, deps, patient)
 
                 # Send hello_ack with restored=false
                 await outbox.send_json({
@@ -505,11 +595,13 @@ async def websocket_endpoint(
                     "payload": {
                         "phase": "idle",
                         "lang_mode": state.lang_mode,
-                        "reply_lang": None,
-                        "patient": None,
+                        "reply_lang": state.last_user_lang,
+                        "patient": _build_patient_view(state.patient),
                         "pending": None,
                     },
                 })
+
+                await _send_patient_views(outbox, state, deps)
 
                 # Send greeting via system turn (placeholder - just send directly for now)
                 await outbox.send_json({
@@ -522,6 +614,7 @@ async def websocket_endpoint(
                         "display_text": "Hello! How can I help you today?",
                         "lang": "en",
                         "source_labels": [],
+                        "sender_type": "ai",
                     },
                 })
 
@@ -557,7 +650,13 @@ async def websocket_endpoint(
                         await send_error(ErrorCode.TEXT_TOO_LONG, "Text exceeds 500 chars")
                         continue
 
-                    await session.start_turn(TextInput(text=payload.text))
+                    # Check if human has taken over
+                    if session.state.human_takeover:
+                        # Human mode: send message directly (no AI processing, just TTS)
+                        await session.send_human_message(payload.text)
+                    else:
+                        # Normal mode: start AI turn
+                        await session.start_turn(TextInput(text=payload.text))
 
                 elif event_type == "audio_start":
                     cancelled_turn = session.active_turn_no()
@@ -570,6 +669,11 @@ async def websocket_endpoint(
                             "turn_no": cancelled_turn,
                             "payload": {"turn_no": cancelled_turn},
                         })
+                        # Mark this audio_start as following a barge-in
+                        last_barge_in_ts = time.time()
+                    else:
+                        # Normal audio_start (no active turn cancelled)
+                        last_barge_in_ts = None
                     audio_buffer.clear()
 
                     # VAD mode: extract pre-roll audio from payload
@@ -583,12 +687,35 @@ async def websocket_endpoint(
 
                 elif event_type == "audio_end":
                     if is_recording:
-                        # Convert PCM frames to WAV. An empty buffer is still a turn
-                        # (silence); skipping it made push-to-talk look dead.
+                        # A clip shorter than ~300ms is an accidental tap —
+                        # a single syllable needs more time. Skipping it
+                        # prevents a stray click from cancelling the in-flight
+                        # reply only to produce an empty "I didn't catch that"
+                        # turn. Genuine attempts (>=300ms, even pure silence)
+                        # still create a turn so push-to-talk feels alive.
+                        pcm_data = b"".join(audio_buffer)
+                        sample_count = len(pcm_data) // 2  # 16-bit PCM = 2 bytes per sample
+                        duration_ms = (sample_count / 16000) * 1000 if sample_count > 0 else 0
+
+                        if duration_ms < 300:
+                            logger.info(
+                                f"[WS] Skipping too-short audio "
+                                f"(duration={duration_ms:.0f}ms, samples={sample_count}, "
+                                f"post_barge_in={last_barge_in_ts is not None})"
+                            )
+                            audio_buffer.clear()
+                            is_recording = False
+                            last_barge_in_ts = None
+                            # Return to idle without creating a turn
+                            continue
+
+                        # Reset barge-in tracking after processing normal audio
+                        last_barge_in_ts = None
+
+                        # Convert PCM frames to WAV.
                         import wave
                         import io
 
-                        pcm_data = b"".join(audio_buffer)
                         wav_io = io.BytesIO()
                         with wave.open(wav_io, "wb") as wav:
                             wav.setnchannels(1)
@@ -607,6 +734,7 @@ async def websocket_endpoint(
                     is_recording = False
 
                 elif event_type == "barge_in":
+                    last_barge_in_ts = time.time()
                     await session.cancel_current_turn()
                     await outbox.send_json({
                         "type": "turn_cancelled",
@@ -795,6 +923,10 @@ async def websocket_endpoint(
                         "turn_no": None,
                         "payload": {},
                     })
+
+                elif event_type == "human_takeover":
+                    session.set_human_takeover(payload.enabled)
+                    logger.info(f"Human takeover: {'enabled' if payload.enabled else 'disabled'}")
 
             except Exception:
                 logger.exception(f"Error handling {event_type}")

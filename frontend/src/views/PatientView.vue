@@ -11,20 +11,33 @@
         <span class="dot" :class="{ online: state.connected }"></span>
         <span class="text">{{ state.connected ? '已连接' : '未连接' }}</span>
       </div>
-      <div class="lang-selector">
-        <button :class="{ active: state.langMode === 'yue' }" @click="setLang('yue')">粤</button>
-        <button :class="{ active: state.langMode === 'zh' }" @click="setLang('zh')">普</button>
-        <button :class="{ active: state.langMode === 'en' }" @click="setLang('en')">EN</button>
-      </div>
     </header>
 
     <div class="phone-top">
-      <h1>{{ greetingName }}，下午好 👋</h1>
-      <p>有什么可以帮您？</p>
+      <h1>{{ pageTitle }}</h1>
+      <p>{{ pageSubtitle }}</p>
     </div>
 
-    <div class="phone-body">
-      <div v-if="upcoming" class="vd-card appt appt-wrap">
+    <div v-if="activeTab === 'home'" class="phone-body">
+      <!-- Next real appointment; the demo card is the fallback when the
+           patient record has no booking. -->
+      <div
+        v-if="nextAppointment"
+        class="vd-card appt appt-wrap tappable"
+        @click="activeTab = 'appointments'"
+      >
+        <div class="appt-tag">最近预约</div>
+        <div class="appt-main">
+          <div class="when">{{ formatSlot(nextAppointment.start) }}</div>
+          <div class="who">{{ nextAppointment.doctor_name }} · {{ nextAppointment.service_name }}</div>
+          <div class="addr">{{ nextAppointment.branch_name }} · 编号 {{ nextAppointment.ref }}</div>
+        </div>
+        <div class="appt-foot">
+          就诊人 {{ nextAppointment.patient_name }}（{{ relationLabel(nextAppointment.relation) }}） · 点按查看全部
+        </div>
+      </div>
+
+      <div v-else-if="upcoming" class="vd-card appt appt-wrap">
         <DemoBadge />
         <div class="appt-tag">最近预约</div>
         <div class="appt-main">
@@ -61,16 +74,19 @@
       <div class="conversation-card">
         <div class="card-header">
           <span class="title">当前对话</span>
-          <span class="status"><span class="dot online"></span> AI 在线</span>
+          <div class="header-right">
+            <button class="new-session-btn" type="button" @click="startNewSession">新会话</button>
+            <span class="status"><span class="dot online"></span> AI 在线</span>
+          </div>
         </div>
         <div class="messages">
           <div
             v-for="(msg, idx) in recentMessages"
             :key="idx"
-            :class="['message', msg.role]"
-          >
-            <div class="bubble">{{ msg.text }}</div>
-            <span class="meta">{{ msg.role === 'user' ? 'VOICE' : 'AUDIO' }}</span>
+          :class="['message', msg.role, msg.senderType]"
+        >
+          <div class="bubble">{{ msg.text }}</div>
+          <span class="meta">{{ messageLabel(msg) }}</span>
           </div>
 
           <!-- AI Audio Playing Status -->
@@ -120,43 +136,172 @@
         </button>
       </div>
 
-      <div class="recent-wrap">
-        <h2 class="vd-section-title">最近通话</h2>
-        <DemoBadge />
-        <div v-for="h in recentCalls" :key="h.id" class="vd-card h-card">
-          <div class="h-row">
-            <strong>{{ h.topic }}</strong>
-            <span class="vd-pill" :class="h.result === 'success' ? 'ok' : 'err'">
-              {{ h.result === "success" ? "已办理" : "未完成" }}
+    </div>
+
+    <!-- 我的预约: live rows from the appointments table -->
+    <div v-else-if="activeTab === 'appointments'" class="phone-body">
+      <div v-if="patientDataError" class="vd-card notice error">
+        读取预约失败：{{ patientDataError }}
+      </div>
+      <div v-else-if="patientDataLoading && patientAppointments.length === 0" class="vd-card notice">
+        加载中…
+      </div>
+      <div v-else-if="patientAppointments.length === 0" class="vd-card notice">
+        还没有预约记录，可以直接语音说「我想预约」。
+      </div>
+
+      <section v-for="group in appointmentGroups" :key="group.key" class="appt-group">
+        <h2 class="vd-section-title">{{ group.title }} · {{ group.items.length }}</h2>
+        <div
+          v-for="appt in group.items"
+          :key="appt.ref"
+          class="vd-card appt-item"
+          :class="{ cancelled: appt.status === 'cancelled' }"
+        >
+          <div class="appt-item-head">
+            <strong>{{ appt.service_name }} · {{ appt.doctor_name }}</strong>
+            <span class="vd-pill" :class="appt.created_by === 'assistant' ? 'ai' : 'ok'">
+              {{ appt.created_by === "assistant" ? "AI 预约" : "诊所记录" }}
             </span>
           </div>
-          <div class="h-sub">{{ h.timeAgo }} · {{ h.lang }}</div>
+          <div class="appt-item-when">{{ formatSlot(appt.start) }}</div>
+          <div class="appt-item-line">{{ appt.branch_name }}</div>
+          <div v-if="appt.branch_address" class="appt-item-sub">{{ appt.branch_address }}</div>
+          <div class="appt-item-meta">
+            <span>就诊人 {{ appt.patient_name }}（{{ relationLabel(appt.relation) }}）</span>
+            <span class="ref">编号 {{ appt.ref }}</span>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 消息: call history moved off the home screen -->
+    <div v-else-if="activeTab === 'messages'" class="phone-body">
+      <div class="recent-wrap">
+        <h2 class="vd-section-title">最近通话</h2>
+
+        <div v-if="archivedCalls.length === 0" class="vd-card notice">
+          结束一通会话后，记录会出现在这里。
+        </div>
+
+        <!-- Calls ended by 新会话 on this device -->
+        <div v-for="call in archivedCalls" :key="call.endedAt" class="vd-card h-card archived">
+          <button class="h-row as-button" type="button" @click="toggleCall(call.endedAt)">
+            <strong>{{ callTopic(call) }}</strong>
+            <span class="vd-pill ok">{{ expandedCall === call.endedAt ? "收起" : "查看" }}</span>
+          </button>
+          <div class="h-sub">{{ callTimeLabel(call) }} · {{ call.messages.length }} 条消息</div>
+          <div v-if="expandedCall === call.endedAt" class="h-transcript">
+            <div
+              v-for="(msg, idx) in call.messages"
+              :key="idx"
+              class="h-line"
+              :class="msg.role"
+            >
+              <span class="h-role">{{ msg.role === "user" ? "您" : "AI" }}</span>
+              <span class="h-text">{{ msg.text }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="demo-group">
+          <DemoBadge />
+          <div v-for="h in recentCalls" :key="h.id" class="vd-card h-card">
+            <div class="h-row">
+              <strong>{{ h.topic }}</strong>
+              <span class="vd-pill" :class="h.result === 'success' ? 'ok' : 'err'">
+                {{ h.result === "success" ? "已办理" : "未完成" }}
+              </span>
+            </div>
+            <div class="h-sub">{{ h.timeAgo }} · {{ h.lang }}</div>
+          </div>
         </div>
       </div>
+    </div>
+
+    <!-- 我的: patient record, family and appointment counts -->
+    <div v-else class="phone-body">
+      <div v-if="patientDataError" class="vd-card notice error">
+        读取档案失败：{{ patientDataError }}
+      </div>
+      <div v-else-if="!patientRecord" class="vd-card notice">加载中…</div>
+
+      <template v-else>
+        <div class="vd-card profile-card">
+          <h2 class="vd-section-title">基本信息</h2>
+          <div class="info-row"><span class="k">称呼</span><span class="v">{{ patientRecord.preferred_call || "—" }}</span></div>
+          <div class="info-row"><span class="k">姓名</span><span class="v">{{ patientRecord.name_zh || "—" }}<em v-if="patientRecord.name_en"> · {{ patientRecord.name_en }}</em></span></div>
+          <div class="info-row"><span class="k">电话</span><span class="v">{{ patientRecord.phone_masked || "—" }}</span></div>
+          <div class="info-row"><span class="k">偏好语言</span><span class="v">{{ langLabel(patientRecord.lang_pref) }}</span></div>
+          <div class="info-row">
+            <span class="k">记忆授权</span>
+            <span class="v">
+              <span class="vd-pill" :class="patientRecord.consent_memory ? 'ok' : 'err'">
+                {{ patientRecord.consent_memory ? "已授权" : "未授权" }}
+              </span>
+            </span>
+          </div>
+          <div class="info-row"><span class="k">档案编号</span><span class="v mono">{{ patientRecord.patient_id }}</span></div>
+        </div>
+
+        <div class="vd-card profile-card">
+          <h2 class="vd-section-title">家属关系</h2>
+          <div v-if="patientRecord.family.length === 0" class="info-empty">暂无家属记录</div>
+          <div v-for="member in patientRecord.family" :key="member.relation + (member.name_zh || '')" class="info-row">
+            <span class="k">{{ relationLabel(member.relation) }}</span>
+            <span class="v">
+              {{ member.name_zh || member.name_en || "—" }}
+              <span v-if="member.proxy_confirmed" class="vd-pill ok">可代预约</span>
+            </span>
+          </div>
+        </div>
+
+        <div class="vd-card profile-card">
+          <h2 class="vd-section-title">历史预约</h2>
+          <div class="stat-row">
+            <button type="button" class="stat" @click="activeTab = 'appointments'">
+              <strong>{{ patientRecord.stats.upcoming }}</strong><span>即将到来</span>
+            </button>
+            <button type="button" class="stat" @click="activeTab = 'appointments'">
+              <strong>{{ patientRecord.stats.past }}</strong><span>已完成</span>
+            </button>
+            <button type="button" class="stat" @click="activeTab = 'appointments'">
+              <strong>{{ patientRecord.stats.cancelled }}</strong><span>已取消</span>
+            </button>
+          </div>
+        </div>
+      </template>
     </div>
 
     <div v-if="toastMessage" class="demo-toast">{{ toastMessage }}</div>
 
     <nav class="phone-tabbar">
-      <button type="button" class="active">
-        <span class="icon">🏠</span>首页
-      </button>
-      <button type="button" @click="onOtherTab">
-        <span class="icon">📅</span>我的预约
-      </button>
-      <button type="button" @click="onOtherTab">
-        <span class="icon">💬</span>消息
-      </button>
-      <button type="button" @click="onOtherTab">
-        <span class="icon">👤</span>我的
+      <button
+        v-for="tab in tabs"
+        :key="tab.key"
+        type="button"
+        :class="{ active: activeTab === tab.key }"
+        @click="activeTab = tab.key"
+      >
+        <span class="icon">{{ tab.icon }}</span>{{ tab.label }}
       </button>
     </nav>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted } from "vue";
-import { connectSession, state, getSessionId, sendText, confirmAction as confirm, bargeIn } from "../state/session";
+import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import {
+  archivedCalls,
+  bargeIn,
+  confirmAction as confirm,
+  connectSession,
+  getSessionId,
+  resetCall,
+  sendText,
+  state,
+  type ArchivedCall,
+} from "../state/session";
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
@@ -169,8 +314,28 @@ import {
   showToast,
   toastMessage,
 } from "../demo/store";
+import {
+  loadPatientData,
+  patientAppointments,
+  patientDataError,
+  patientDataLoading,
+  patientRecord,
+} from "../api/patient";
 
-const greetingName = computed(() => patientProfile.value?.name ?? "您好");
+/**
+ * The portal stands in for a signed-in patient, so the agent gets that
+ * patient's profile and soft memories from the first turn. `?patient=<id>`
+ * in the URL overrides it; the id must exist in the backend `patients` table.
+ */
+const SIGNED_IN_PATIENT_ID = "P0002";
+
+const greetingName = computed(
+  () =>
+    patientRecord.value?.preferred_call ??
+    state.patient?.name ??
+    patientProfile.value?.name ??
+    "您好",
+);
 const upcoming = patientUpcoming;
 const recentCalls = patientRecentCalls;
 function onReschedule() {
@@ -183,8 +348,148 @@ function onCancel() {
   }
 }
 
-function onOtherTab() {
-  showToast("演示版暂未开放");
+type TabKey = "home" | "appointments" | "messages" | "profile";
+
+const tabs: Array<{ key: TabKey; label: string; icon: string }> = [
+  { key: "home", label: "首页", icon: "🏠" },
+  { key: "appointments", label: "我的预约", icon: "📅" },
+  { key: "messages", label: "消息", icon: "💬" },
+  { key: "profile", label: "我的", icon: "👤" },
+];
+
+const activeTab = ref<TabKey>("home");
+
+const pageTitle = computed(() => {
+  switch (activeTab.value) {
+    case "appointments":
+      return "我的预约";
+    case "messages":
+      return "消息";
+    case "profile":
+      return "我的";
+    default:
+      return `${greetingName.value}，下午好 👋`;
+  }
+});
+
+const pageSubtitle = computed(() => {
+  switch (activeTab.value) {
+    case "appointments":
+      return `共 ${patientAppointments.value.length} 条记录`;
+    case "messages":
+      return "通话记录与转写";
+    case "profile":
+      return patientRecord.value?.name_zh ?? "档案与家属";
+    default:
+      return "有什么可以帮您？";
+  }
+});
+
+// ===== Appointments (appointments table) =====
+
+const nextAppointment = computed(
+  () => patientAppointments.value.find((appt) => appt.is_upcoming) ?? null,
+);
+
+const appointmentGroups = computed(() => {
+  const groups = [
+    {
+      key: "upcoming",
+      title: "即将到来",
+      items: patientAppointments.value.filter((a) => a.is_upcoming),
+    },
+    {
+      key: "past",
+      title: "已完成",
+      items: patientAppointments.value.filter(
+        (a) => a.status === "booked" && !a.is_upcoming,
+      ),
+    },
+    {
+      key: "cancelled",
+      title: "已取消",
+      items: patientAppointments.value.filter((a) => a.status === "cancelled"),
+    },
+  ];
+  return groups.filter((group) => group.items.length > 0);
+});
+
+const RELATION_LABELS: Record<string, string> = {
+  self: "本人",
+  son: "儿子",
+  daughter: "女儿",
+  spouse: "配偶",
+  husband: "丈夫",
+  wife: "妻子",
+  mother: "母亲",
+  father: "父亲",
+};
+
+function relationLabel(relation: string | null): string {
+  if (!relation) return "家属";
+  return RELATION_LABELS[relation] ?? relation;
+}
+
+const LANG_LABELS: Record<string, string> = {
+  yue: "粤语",
+  zh: "普通话",
+  en: "English",
+};
+
+function langLabel(lang: string | null): string {
+  if (!lang) return "未设置";
+  return LANG_LABELS[lang] ?? lang;
+}
+
+const WEEKDAYS = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+
+/** "2026-12-10T14:00" (clinic local time) → "12月10日 周四 14:00". */
+function formatSlot(start: string): string {
+  const parsed = new Date(start);
+  if (Number.isNaN(parsed.getTime())) return start;
+  const time = start.includes("T") ? start.split("T")[1].slice(0, 5) : "";
+  return `${parsed.getMonth() + 1}月${parsed.getDate()}日 ${WEEKDAYS[parsed.getDay()]} ${time}`.trim();
+}
+
+function refreshPatientData() {
+  loadPatientData(SIGNED_IN_PATIENT_ID);
+}
+
+// 新会话: same reset as the desk view's "New Call" — the finished
+// conversation is archived and shows up under 最近通话 below.
+const expandedCall = ref<number | null>(null);
+
+function startNewSession() {
+  if (isRecording.value || isStarting.value) {
+    audioCapture.cancelRecording();
+    isRecording.value = false;
+  }
+  audioPlayer.stop();
+  resetCall();
+  expandedCall.value = null;
+  showToast("已开启新会话");
+}
+
+function toggleCall(endedAt: number) {
+  expandedCall.value = expandedCall.value === endedAt ? null : endedAt;
+}
+
+function callTopic(call: ArchivedCall): string {
+  const firstUser = call.messages.find((m) => m.role === "user");
+  const text = firstUser?.text.trim();
+  if (!text) return "语音通话";
+  return text.length > 18 ? `${text.slice(0, 18)}…` : text;
+}
+
+function callTimeLabel(call: ArchivedCall): string {
+  const ended = new Date(call.endedAt);
+  const time = ended.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" });
+  const today = new Date();
+  const yesterday = new Date(today.getTime() - 24 * 60 * 60 * 1000);
+
+  if (ended.toDateString() === today.toDateString()) return `今天 ${time}`;
+  if (ended.toDateString() === yesterday.toDateString()) return `昨天 ${time}`;
+  return `${ended.getMonth() + 1}月${ended.getDate()}日 ${time}`;
 }
 
 // 【会话数据】已接入 WebSocket
@@ -196,6 +501,12 @@ const isStarting = ref(false);
 // Recent 5 messages
 const recentMessages = computed(() => state.conversation.slice(-5));
 
+function messageLabel(msg: { role: string; senderType?: string }): string {
+  if (msg.role === "user") return "VOICE";
+  if (msg.senderType === "human") return "Human Service";
+  return "Agent";
+}
+
 // Voice button state
 const voiceState = computed(() => {
   if (isRecording.value) return "recording";
@@ -203,10 +514,6 @@ const voiceState = computed(() => {
   if (state.phase === "processing") return "processing";
   return "idle";
 });
-
-function setLang(lang: "auto" | "yue" | "en" | "zh") {
-  state.langMode = lang;
-}
 
 async function startVoice(event: PointerEvent) {
   if (!state.connected || isStarting.value || isRecording.value) return;
@@ -262,8 +569,24 @@ function modifyAction() {
   console.log("修改时间");
 }
 
+// Reopening a data tab re-reads the tables, so a booking made by voice
+// shows up without a page reload.
+watch(activeTab, (tab) => {
+  if (tab === "appointments" || tab === "profile") refreshPatientData();
+});
+
+// A pending action that disappears was just confirmed or cancelled, which is
+// exactly when the appointments table changed.
+watch(
+  () => state.pending,
+  (now, before) => {
+    if (before && !now) refreshPatientData();
+  },
+);
+
 onMounted(async () => {
-  connectSession();
+  connectSession("auto", SIGNED_IN_PATIENT_ID);
+  refreshPatientData();
 
   // Initialize audio
   await audioPlayer.initialize();
@@ -367,31 +690,6 @@ onUnmounted(() => {
 .status .text {
   font-size: 0.65625rem;
   color: #6f8581;
-}
-
-.lang-selector {
-  display: flex;
-  gap: 0.3125rem;
-  padding: 0.1875rem;
-  background: #fff;
-  border: 1px solid #d4e4e0;
-  border-radius: 0.90625rem;
-}
-
-.lang-selector button {
-  padding: 0.3125rem 0.5rem;
-  border: none;
-  background: transparent;
-  font-size: 0.71875rem;
-  font-weight: 750;
-  color: #92a29f;
-  cursor: pointer;
-  border-radius: 0.5rem;
-}
-
-.lang-selector button.active {
-  color: #0f766e;
-  background: rgba(15, 118, 110, 0.08);
 }
 
 .phone-top {
@@ -535,6 +833,27 @@ onUnmounted(() => {
   color: #6f8581;
 }
 
+.header-right {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.new-session-btn {
+  padding: 0.3125rem 0.6875rem;
+  border: 1px solid #0f766e;
+  border-radius: 0.6875rem;
+  background: #fff;
+  color: #0f766e;
+  font-size: 0.625rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.new-session-btn:active {
+  background: rgba(15, 118, 110, 0.1);
+}
+
 .messages {
   display: flex;
   flex-direction: column;
@@ -564,6 +883,11 @@ onUnmounted(() => {
   background: #eaf7f4;
   border: 1px solid #c6e4dd;
   border-radius: 1.125rem 1.125rem 1.125rem 0.25rem;
+}
+
+.message.assistant.human .bubble {
+  background: #f3f7ff;
+  border-color: #c5d4f5;
 }
 
 .bubble {
@@ -851,10 +1175,232 @@ onUnmounted(() => {
   padding: 14px;
   margin-bottom: 10px;
 }
+.h-card.archived {
+  border-left: 3px solid #0f766e;
+}
 .h-row {
   display: flex;
   justify-content: space-between;
   align-items: center;
+}
+.h-row.as-button {
+  width: 100%;
+  padding: 0;
+  border: none;
+  background: none;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.h-transcript {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid #e4efec;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 200px;
+  overflow-y: auto;
+}
+.h-line {
+  display: flex;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+}
+.h-role {
+  flex: 0 0 1.5rem;
+  font-weight: 700;
+  color: #6f8581;
+}
+.h-line.user .h-role {
+  color: #0f766e;
+}
+.h-text {
+  color: #3f5752;
+  word-break: break-word;
+}
+.demo-group {
+  position: relative;
+  padding-top: 18px;
+}
+
+.tappable {
+  cursor: pointer;
+}
+
+.appt-foot {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e4efec;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.notice {
+  padding: 16px;
+  margin-bottom: 10px;
+  font-size: 13px;
+  color: var(--text-2);
+  text-align: center;
+}
+
+.notice.error {
+  color: #c73737;
+}
+
+.appt-group {
+  margin-bottom: 18px;
+}
+
+.appt-item {
+  padding: 14px;
+  margin-bottom: 10px;
+  border-left: 3px solid #0f766e;
+}
+
+.appt-item.cancelled {
+  border-left-color: #cbd5e1;
+  opacity: 0.7;
+}
+
+.appt-item-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.appt-item-head strong {
+  font-size: 14px;
+  color: #112d29;
+}
+
+.appt-item-when {
+  margin-top: 8px;
+  font-size: 17px;
+  font-weight: 700;
+  color: #112d29;
+}
+
+.appt-item.cancelled .appt-item-when {
+  text-decoration: line-through;
+  color: var(--text-3);
+}
+
+.appt-item-line {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 13px;
+}
+
+.appt-item-sub {
+  margin-top: 2px;
+  color: var(--text-3);
+  font-size: 11px;
+}
+
+.appt-item-meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #e4efec;
+  font-size: 11px;
+  color: var(--text-3);
+}
+
+.appt-item-meta .ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.vd-pill.ai {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.profile-card {
+  padding: 16px;
+  margin-bottom: 12px;
+}
+
+.profile-card .vd-section-title {
+  margin-bottom: 10px;
+}
+
+.info-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 0;
+  border-top: 1px solid #eef4f3;
+  font-size: 13px;
+}
+
+.info-row:first-of-type {
+  border-top: none;
+}
+
+.info-row .k {
+  color: var(--text-3);
+  flex: 0 0 auto;
+}
+
+.info-row .v {
+  color: #112d29;
+  text-align: right;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.info-row .v em {
+  font-style: normal;
+  color: var(--text-3);
+}
+
+.info-row .v.mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+
+.info-empty {
+  padding: 8px 0;
+  font-size: 13px;
+  color: var(--text-3);
+}
+
+.stat-row {
+  display: flex;
+  gap: 8px;
+}
+
+.stat {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 6px;
+  border: 1px solid #e4efec;
+  border-radius: 14px;
+  background: #f8faf9;
+  cursor: pointer;
+}
+
+.stat strong {
+  font-size: 20px;
+  color: #0f766e;
+}
+
+.stat span {
+  font-size: 11px;
+  color: var(--text-3);
 }
 .h-sub {
   color: var(--text-3);

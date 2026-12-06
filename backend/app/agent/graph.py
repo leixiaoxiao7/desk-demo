@@ -13,14 +13,14 @@ from typing import TYPE_CHECKING, Any
 from langchain_core.runnables import RunnableConfig
 
 from app.agent.llm_round import llm_round
-from app.agent.prompts import build_system_prompt
+from app.agent.prompts import build_language_directive, build_system_prompt
 from app.agent.router import RoutingContext
 from app.agent.state import GraphState, Terminal
 from app.memory.privacy import filter as filter_for_memory, redact_pii
 from app.observability.trace import Span
 from app.protocol.errors import DomainError
 from app.providers.base import Message, ToolCall, ToolSpec
-from app.voice.language import is_short
+from app.voice.language import detect_lang, is_short
 
 if TYPE_CHECKING:
     from app.agent.router import Router
@@ -254,9 +254,16 @@ async def agent(state: GraphState, config: RunnableConfig) -> dict:
     )
     messages.append(assistant_msg)
 
-    # Track visible assistant text
+    # Visible text is recorded by SpeechOutput as each sentence is emitted,
+    # so blocked and never-played sentences stay out of history.
     if assistant_text.strip():
-        turn.assistant_visible += assistant_text.strip() + " "
+        # Record when the model wrote a different language than it was told to.
+        # Without this the wrong language ships silently: the stored message
+        # still carries reply_lang as its label.
+        written = detect_lang(assistant_text)
+        if written is not None and written != state["reply_lang"]:
+            turn.trace.lang["written"] = written
+            turn.trace.flags.append("reply_lang_mismatch")
 
     return {
         "messages": messages,
@@ -486,6 +493,13 @@ def build_messages(state: GraphState, turn, deps, skill_spec, history=None) -> l
 
     # Current user message
     messages.append(Message(role="user", content=state["user_text"]))
+
+    # Restate the language rule after the history window. The history keeps up
+    # to 8 turns of the previous language, which otherwise outweighs the rule
+    # stated in the system prompt when the caller switches language.
+    messages.append(
+        Message(role="system", content=build_language_directive(state["reply_lang"]))
+    )
 
     return messages
 

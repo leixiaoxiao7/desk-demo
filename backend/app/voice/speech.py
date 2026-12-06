@@ -54,7 +54,7 @@ class SpeechOutput:
     One TTS failure emits error TTS_FAILED for that sentence only, shows the text, and continues.
     """
 
-    def __init__(self, turn: Turn, deps: Dependencies, reply_lang: Lang, write_message_fn=None):
+    def __init__(self, turn: Turn, deps: Dependencies, reply_lang: Lang, write_message_fn=None, human_takeover=False):
         """Initialize SpeechOutput with fallback reply_lang.
 
         Args:
@@ -62,6 +62,7 @@ class SpeechOutput:
             deps: Dependencies (TTS provider, settings, clinic, outbox)
             reply_lang: Fallback language (updated via set_reply_lang after decide_langs)
             write_message_fn: Optional async callback to write messages to DB
+            human_takeover: True if human receptionist has taken over
         """
         self.turn = turn
         self.deps = deps
@@ -69,13 +70,15 @@ class SpeechOutput:
         self.voice = self._get_voice(reply_lang)
         self.lexicon: Lexicon | None = None
         self._write_message_fn = write_message_fn
+        self._human_takeover = human_takeover
 
         self.splitter = SentenceSplitter()
         self.gates: SentenceGates | None = None  # Initialized when issued_citations known
 
-        # Sentence queue: (index, display_text, spoken_text, lang, cache_key)
+        # Sentence queue: (index, display_text, spoken_text, lang, cache_key, sender_type)
         # cache_key is None for sentences requiring synthesis, or (template_key, lang) for cached
-        self._sentence_queue: asyncio.Queue[tuple[int, str, str, Lang, tuple[str, str] | None] | None] = asyncio.Queue()
+        # sender_type is "ai" for AI-generated, "human" for human receptionist
+        self._sentence_queue: asyncio.Queue[tuple[int, str, str, Lang, tuple[str, str] | None, str] | None] = asyncio.Queue()
         self._sentence_index = 0
         self._is_first_sentence = True
         self._speaking_started = False
@@ -159,6 +162,14 @@ class SpeechOutput:
             cache_key = (key, self.reply_lang)
         await self._enqueue_raw(display_text, spoken_text, cache_key)
 
+    async def say_verbatim(self, text: str) -> None:
+        """Say an exact sentence the system composed, bypassing the gates.
+
+        Like templates, the text is already vetted — it is either fixed
+        wording or a sentence this session has displayed before.
+        """
+        await self._enqueue_raw(text.strip(), self._prepare_spoken_text(text))
+
     async def finish(self) -> None:
         """Flush splitter and wait until TTS queue empty.
 
@@ -205,10 +216,10 @@ class SpeechOutput:
                     # End sentinel
                     break
 
-                index, display_text, spoken_text, lang, cache_key = item
+                index, display_text, spoken_text, lang, cache_key, sender_type = item
 
                 # Emit JSON first
-                await self._emit_sentence_event(index, display_text, lang)
+                await self._emit_sentence_event(index, display_text, lang, sender_type)
 
                 # Synthesize audio (or use cache)
                 try:
@@ -299,7 +310,8 @@ class SpeechOutput:
         index = self._sentence_index
         self._sentence_index += 1
 
-        await self._sentence_queue.put((index, display_text, spoken_text, self.reply_lang, cache_key))
+        sender_type = "human" if self._human_takeover else "ai"
+        await self._sentence_queue.put((index, display_text, spoken_text, self.reply_lang, cache_key, sender_type))
 
     def _prepare_spoken_text(self, sentence: str) -> str:
         """Prepare sentence for TTS.
@@ -334,7 +346,7 @@ class SpeechOutput:
                 # Give up after retry
                 raise last_error
 
-    async def _emit_sentence_event(self, index: int, display_text: str, lang: Lang) -> None:
+    async def _emit_sentence_event(self, index: int, display_text: str, lang: Lang, sender_type: str = "ai") -> None:
         """Emit assistant_sentence JSON event."""
         # Extract source labels from display_text
         import re
@@ -348,9 +360,17 @@ class SpeechOutput:
                 "display_text": display_text,
                 "lang": lang,
                 "source_labels": labels,
+                "sender_type": sender_type,
             },
             turn_no=self.turn.turn_no,
         )
+
+        # §7.10: history keeps what the caller actually heard — template text
+        # included, and for an interrupted turn only the sentences that got
+        # out. Recording it here is the only place that sees both.
+        if display_text.strip():
+            previous = getattr(self.turn, "assistant_visible", "")
+            self.turn.assistant_visible = previous + display_text.strip() + " "
 
         # Write to database if callback provided
         if self._write_message_fn:

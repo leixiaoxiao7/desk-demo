@@ -21,52 +21,81 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
 const RECONNECT_BACKOFF = 1.5;
 
-/** `?sid=` before the hash, or inside it (`#/patient/voice?sid=demo001`). */
-function readUrlSessionId(): string | null {
-  const fromSearch = new URLSearchParams(location.search).get("sid");
+/** Read a query param from before the hash, or inside it (`#/patient?sid=demo001`). */
+function readUrlParam(name: string): string | null {
+  const fromSearch = new URLSearchParams(location.search).get(name);
   if (fromSearch) return fromSearch;
   const raw = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
   const q = raw.indexOf("?");
   if (q === -1) return null;
-  return new URLSearchParams(raw.slice(q + 1)).get("sid");
+  return new URLSearchParams(raw.slice(q + 1)).get(name);
+}
+
+function readUrlSessionId(): string | null {
+  return readUrlParam("sid");
+}
+
+const SESSION_ID_KEY = "voice_desk_session_id";
+
+/**
+ * Forget the resumable session id so the next hello starts a fresh session.
+ * Both copies must go: the localStorage mirror would otherwise be picked up
+ * by sendHello and the server would resume the call we just ended.
+ */
+export function clearStoredSessionId(): void {
+  sessionStorage.removeItem(SESSION_ID_KEY);
+  localStorage.removeItem(SESSION_ID_KEY);
 }
 
 export class WSClient {
   private ws: WebSocket | null = null;
-  private url: string;
   private reconnectAttempt = 0;
   private reconnectTimer: number | null = null;
   private shouldReconnect = false;
   private jsonListeners = new Set<JsonCallback>();
   private binaryListeners = new Set<BinaryCallback>();
   private connected = false;
+  private patientId: string | null = null;
 
-  constructor() {
-    // Connect to /ws, proxied by Vite to ws://localhost:8000/ws
+  /**
+   * Build the socket URL. `sid` shares one session across clients; `patient`
+   * tells the server which signed-in patient's profile and memories to load.
+   */
+  private buildUrl(): string {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
+    const params = new URLSearchParams();
 
     const urlSessionId = readUrlSessionId();
-
     if (urlSessionId) {
-      // Add sid parameter to WebSocket URL for multi-client sharing
-      this.url = `${protocol}//${location.host}/ws?sid=${encodeURIComponent(urlSessionId)}`;
-      console.log('[WSClient] Using session from URL:', urlSessionId);
-    } else {
-      this.url = `${protocol}//${location.host}/ws`;
+      params.set("sid", urlSessionId);
+      console.log("[WSClient] Using session from URL:", urlSessionId);
     }
+
+    const patientId = this.patientId ?? readUrlParam("patient");
+    if (patientId) {
+      params.set("patient", patientId);
+    }
+
+    const query = params.toString();
+    return `${protocol}//${location.host}/ws${query ? `?${query}` : ""}`;
   }
 
   /**
    * Connect to the server and send hello as the first message.
    * @param langMode Language mode: "auto" | "yue" | "en" | "zh"
+   * @param patientId Signed-in patient id, for clients that know the caller
    */
-  connect(langMode: string = "auto"): void {
+  connect(langMode: string = "auto", patientId: string | null = null): void {
     if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) {
       return; // Already connected or connecting
     }
 
+    if (patientId) {
+      this.patientId = patientId;
+    }
+
     this.shouldReconnect = true;
-    this.ws = new WebSocket(this.url);
+    this.ws = new WebSocket(this.buildUrl());
     this.ws.binaryType = "arraybuffer";
 
     this.ws.onopen = () => {
@@ -188,7 +217,8 @@ export class WSClient {
   private sendHello(langMode: string): void {
     // Priority: URL parameter > sessionStorage
     const urlSessionId = readUrlSessionId();
-    const storedSessionId = sessionStorage.getItem("voice_desk_session_id");
+    const storedSessionId =
+      sessionStorage.getItem(SESSION_ID_KEY) || localStorage.getItem(SESSION_ID_KEY);
     const sessionId = urlSessionId || storedSessionId;
 
     const payload: Record<string, any> = {
@@ -212,7 +242,10 @@ export class WSClient {
 
       // Save session_id from hello_ack
       if (envelope.type === "hello_ack" && envelope.payload.session_id) {
-        sessionStorage.setItem("voice_desk_session_id", envelope.payload.session_id);
+        const sid = envelope.payload.session_id as string;
+        sessionStorage.setItem(SESSION_ID_KEY, sid);
+        // Same-origin tabs do not share sessionStorage; mirror for patient/reception sync.
+        localStorage.setItem(SESSION_ID_KEY, sid);
       }
 
       // Dispatch to all listeners
@@ -269,7 +302,7 @@ export class WSClient {
 
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect(langMode);
+      this.connect(langMode, this.patientId);
     }, delay);
   }
 }

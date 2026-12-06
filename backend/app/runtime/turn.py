@@ -29,6 +29,15 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+# Silence and background noise come back from ASR as an empty string or as
+# bare punctuation.
+_BLANK_TRANSCRIPT_CHARS = " 。，,.!?！？"
+
+
+def is_blank_transcript(text: str) -> bool:
+    """True when a transcript carries no words at all."""
+    return not text.strip().strip(_BLANK_TRANSCRIPT_CHARS)
+
 
 class _NoVocabClinic:
     """Fallback when clinic.json cannot be loaded: no static hints."""
@@ -50,16 +59,16 @@ class _SpeechOutbox:
         self._state_builder = state_builder
 
     async def emit(self, event_type: str, payload: dict, turn_no: int | None = None) -> None:
-        await self._emit_fn(event_type, payload)
+        await self._emit_fn(event_type, payload, turn_no)
 
     async def emit_state(self, phase: str) -> None:
-        await self._emit_fn("state", self._state_builder(phase))
+        await self._emit_fn("state", self._state_builder(phase), None)
 
     async def emit_error(self, code: str, message: str, extra: dict | None = None) -> None:
         payload = {"code": code, "message": message, "retryable": False}
         if extra:
             payload.update(extra)
-        await self._emit_fn("error", payload)
+        await self._emit_fn("error", payload, None)
 
     async def send_bytes(self, frame: bytes) -> None:
         await self._send_bytes_fn(frame)
@@ -268,7 +277,7 @@ class TurnPipeline:
                 async def write_assistant_msg(seq, text, lang, labels):
                     await self._write_assistant_message(turn, seq, text, lang, labels)
 
-                speech = SpeechOutput(turn, speech_deps, fallback_lang, write_assistant_msg)
+                speech = SpeechOutput(turn, speech_deps, fallback_lang, write_assistant_msg, self.session.human_takeover)
                 turn.speech = speech
 
                 # Start TTS worker in TaskGroup
@@ -321,22 +330,33 @@ class TurnPipeline:
                         "lang": result.lang,
                     })
 
-                    # Write user message to DB
-                    self._spawn_background_fn(self._write_user_message(turn, result.text, result.lang))
+                    # Write user message to DB. A blank transcript would
+                    # replay as an empty bubble on every resume.
+                    if not is_blank_transcript(text):
+                        self._spawn_background_fn(self._write_user_message(turn, result.text, result.lang))
 
                     # Store ASR result in trace. Auto has no single forced locale.
                     turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
                     turn.trace.lang["asr_reported"] = result.lang
                     turn.trace.transcript = redact_pii(result.text)
                     asr_reported = result.lang
-                    # Parallel short-audio fallback can label Cantonese as zh-CN.
-                    if self.session.lang_mode == "auto" and text:
+                    # Correct ASR misidentification using character heuristics.
+                    # Only override when there's strong evidence:
+                    # 1. ASR said zh-CN but Cantonese markers present → yue
+                    # 2. ASR said zh-HK but simplified-only chars (no Cantonese markers) → zh
+                    if self.session.lang_mode == "auto" and text and asr_reported in ("yue", "zh"):
                         script_lang = detect_lang(text)
-                        if (
-                            script_lang in ("yue", "zh")
-                            and asr_reported in ("yue", "zh")
-                        ):
-                            asr_reported = script_lang
+                        # Only override zh → yue if Cantonese markers detected
+                        if asr_reported == "zh" and script_lang == "yue":
+                            # Check for strong Cantonese evidence (not just Traditional chars)
+                            from app.voice.language import YUE_MARKERS, YUE_WORDS
+                            has_yue_markers = any(c in YUE_MARKERS for c in text)
+                            has_yue_words = any(w in text for w in YUE_WORDS)
+                            if has_yue_markers or has_yue_words:
+                                asr_reported = "yue"
+                        # Only override yue → zh if simplified-only detected
+                        elif asr_reported == "yue" and script_lang == "zh":
+                            asr_reported = "zh"
 
                     # Check low confidence
                     if result.confidence and result.confidence < 0.7:
@@ -348,12 +368,22 @@ class TurnPipeline:
                     text = normalize_transcript(inp.text)
                     turn.trace.transcript = redact_pii(text)
 
-                # Check empty input. Use this clip's language so an unidentified
-                # auto result does not keep playing the previous language.
-                if not text.strip(" 。，,.!?！？"):
-                    if inp.is_audio and asr_reported:
-                        speech.set_reply_lang(asr_reported)
+                # Check empty input. An empty clip carries no language
+                # evidence (Azure labels silence/noise "en"), so prefer the
+                # language the session has been using; fall back to the ASR
+                # label on the first turn.
+                if is_blank_transcript(text):
+                    if inp.is_audio:
+                        empty_lang = self.session.last_user_lang or asr_reported
+                        if empty_lang:
+                            speech.set_reply_lang(empty_lang)
                     await speech.say_template("asr_empty")
+                    # Nothing was said, so the conversation has not moved on:
+                    # put the open question back instead of ending on a dead
+                    # "I didn't catch that".
+                    reprompt = self.history.last_assistant_question(speech.reply_lang)
+                    if reprompt:
+                        await speech.say_verbatim(reprompt)
                     await speech.finish()
                     return
 
@@ -382,6 +412,14 @@ class TurnPipeline:
 
                 # Update session last_user_lang
                 self.session.last_user_lang = user_lang
+
+                # Write user message to DB. The audio path wrote it right after
+                # ASR; text input has no ASR step, so without this its user
+                # messages never reach the database and are lost on resume.
+                if not inp.is_audio:
+                    self._spawn_background_fn(
+                        self._write_user_message(turn, text, user_lang)
+                    )
 
                 # Phase 3: Safety guard
                 await self.emit("state", self._build_state("thinking"))
@@ -625,3 +663,82 @@ class TurnPipeline:
             "patient": self.session.patient.model_dump() if self.session.patient else None,
             "pending": self.session.pending,
         }
+
+    async def send_human_reply(self, text: str) -> None:
+        """Send a human receptionist reply directly (bypass AI, just emit + TTS).
+
+        Called when human_takeover=True and receptionist sends text_input.
+        Does not start a full turn - just emits assistant_sentence and synthesizes audio.
+
+        Args:
+            text: Human receptionist's message text
+        """
+        self.turn_no += 1
+        turn_no = self.turn_no
+
+        # Determine language for TTS (use last user lang or default to zh)
+        reply_lang = self.session.last_user_lang or "zh"
+
+        # Emit state: thinking -> speaking
+        await self.emit("state", self._build_state("thinking"))
+
+        # Create a minimal Turn object for speech synthesis
+        from app.runtime.turn import TurnContext
+        from app.observability.trace import Trace
+
+        turn = TurnContext(
+            turn_id=f"human_{turn_no}_{uuid.uuid4().hex[:8]}",
+            turn_no=turn_no,
+            session=self.session,
+            user_text="",  # No user input for human replies
+            user_lang=reply_lang,
+            reply_lang=reply_lang,
+            now=clock.now(),
+        )
+        turn.trace = Trace(
+            turn_id=turn.turn_id,
+            session_id=self.session.session_id,
+            turn_no=turn_no,
+            input_mode="text",
+        )
+        turn.emit = self.emit
+
+        # Initialize speech deps
+        speech_deps = _SpeechDeps(
+            self.deps,
+            _SpeechOutbox(self.emit, self.outbox.send_bytes if self.outbox else None, self._build_state),
+        )
+
+        # Create SpeechOutput with human_takeover=True
+        async def write_msg(seq, msg_text, lang, labels):
+            await self._write_assistant_message(turn, seq, msg_text, lang, labels)
+
+        speech = SpeechOutput(turn, speech_deps, reply_lang, write_msg, human_takeover=True)
+
+        # Send the message directly through TTS
+        try:
+            async with asyncio.TaskGroup() as tg:
+                # Start TTS worker
+                tg.create_task(speech.worker())
+
+                # Emit state: speaking
+                await self.emit("state", self._build_state("speaking"))
+
+                # Enqueue the human message for TTS
+                await speech._enqueue_raw(text, text)  # display_text = spoken_text
+
+                # Finish speech (flush queue)
+                await speech.finish()
+
+            # Emit state: idle
+            await self.emit("state", self._build_state("idle"))
+
+        except Exception as e:
+            logger.exception(f"Human reply TTS failed: {e}")
+            await self.emit("error", {
+                "code": "HUMAN_REPLY_FAILED",
+                "message": f"Failed to send human reply: {e}",
+                "retryable": False,
+                "turn_no": turn_no,
+            })
+
