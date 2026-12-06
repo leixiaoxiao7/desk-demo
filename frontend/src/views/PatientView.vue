@@ -674,7 +674,8 @@ onUnmounted(() => {
     isRecording.value = false;
   }
   audioCapture.release();
-  audioPlayer.release();
+  // Playback is app-owned: this session keeps streaming TTS after the patient
+  // screen is closed, and releasing here silenced it.
 });
 </script>
 

@@ -582,6 +582,15 @@ async def websocket_endpoint(
                                 ))
 
                         session = SessionRuntime(state, outbox, deps, history)
+                        # Continue numbering after the restored history. A fresh
+                        # pipeline starts at 0, so the next turn would reuse
+                        # turn_no 1 and every message of that turn would hit the
+                        # (session_id, turn_no, seq) unique key and be dropped —
+                        # the reply is visible live, then gone after a reload.
+                        if snapshot.messages:
+                            session.pipeline.turn_no = max(
+                                int(msg["turn_no"]) for msg in snapshot.messages
+                            )
                         _registry.register(requested_session_id, session)
 
                         # Send hello_ack

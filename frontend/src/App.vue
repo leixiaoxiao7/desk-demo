@@ -20,6 +20,7 @@
 
 <script setup lang="ts">
 import { onErrorCaptured, onMounted, onUnmounted, ref, shallowRef, type Component } from "vue";
+import audioPlayer from "./audio/player";
 import AdminView from "./views/AdminView.vue";
 import DoctorView from "./views/DoctorView.vue";
 import ReceptionistView from "./views/ReceptionistView.vue";
@@ -95,9 +96,14 @@ onErrorCaptured((err) => {
 
 onMounted(() => {
   window.addEventListener("hashchange", updateView);
+  // The patient session's socket outlives the patient screen, so playback is
+  // owned by the app, not by a view. Releasing it on unmount dropped the TTS
+  // of anything said while another screen was open (human takeover replies).
+  void audioPlayer.initialize();
 });
 onUnmounted(() => {
   window.removeEventListener("hashchange", updateView);
+  audioPlayer.release();
 });
 </script>
 

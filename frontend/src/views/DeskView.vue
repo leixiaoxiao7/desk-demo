@@ -218,7 +218,6 @@ onUnmounted(() => {
   }
   stopLiveSessions();
   audioCapture.release();
-  audioPlayer.release();
 });
 </script>
 
