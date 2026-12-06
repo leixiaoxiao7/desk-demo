@@ -42,6 +42,26 @@ class SessionRegistry:
         """Get an active session by ID."""
         return self._sessions.get(session_id)
 
+    def live(self) -> list[tuple[SessionRuntime, bool]]:
+        """Active sessions (False) plus detached sessions still inside the resume window (True).
+
+        Ended sessions are excluded. Read-only: no detach/register/close side effects.
+        """
+        now = datetime.now(timezone.utc)
+        result: list[tuple[SessionRuntime, bool]] = []
+        for session in self._sessions.values():
+            if getattr(session.state, "ended", False):
+                continue
+            result.append((session, False))
+        for _sid, (session, detach_time) in list(self._detached.items()):
+            if getattr(session.state, "ended", False):
+                continue
+            elapsed = (now - detach_time).total_seconds()
+            if elapsed > self._resume_timeout_s:
+                continue
+            result.append((session, True))
+        return result
+
     def get_detached(self, session_id: str) -> SessionRuntime | None:
         """Get a detached session if still within resume window."""
         if session_id not in self._detached:

@@ -109,6 +109,59 @@ async def list_sessions(status: str | None = None, limit: int = 50, offset: int 
         raise HTTPException(status_code=500, detail="Failed to list sessions")
 
 
+@router.get("/api/staff/live-sessions")
+async def list_live_sessions() -> dict[str, Any]:
+    """In-memory active and resumable sessions for staff monitoring."""
+    from app.api.ws import get_registry
+
+    deps = get_deps()
+    registry = get_registry()
+    entries: list[dict[str, Any]] = []
+
+    for session, _registry_detached in registry.live():
+        state = session.state
+        ctx = state.patient
+        if not ctx and state.patient_id:
+            try:
+                ctx = await deps.profile_store.get_context(state.patient_id)
+            except Exception:
+                logger.warning(
+                    "Failed to load patient %s for live session",
+                    state.patient_id,
+                    exc_info=True,
+                )
+
+        phone_last4: str | None = None
+        patient_name: str | None = None
+        preferred_call: str | None = None
+        if ctx:
+            patient_name = ctx.name_zh or ctx.name_en
+            preferred_call = ctx.preferred_call
+            if ctx.phone and len(ctx.phone) >= 4:
+                phone_last4 = ctx.phone[-4:]
+
+        participants = session.outbox.participant_count()
+        entries.append({
+            "session_id": state.session_id,
+            "status": "active" if participants > 0 else "detached",
+            "patient_id": state.patient_id,
+            "patient_name": patient_name,
+            "preferred_call": preferred_call,
+            "phone_last4": phone_last4,
+            "lang_mode": state.lang_mode,
+            "human_takeover": state.human_takeover,
+            "busy": session.active_turn_no() is not None,
+            "has_pending": state.pending is not None,
+            "participants": participants,
+            "monitors": session.outbox.monitor_count(),
+            "started_at_ms": session.started_at_ms,
+            "last_activity_ms": session.outbox.last_activity_ms,
+        })
+
+    entries.sort(key=lambda row: row["started_at_ms"], reverse=True)
+    return {"sessions": entries}
+
+
 @router.get("/api/staff/sessions/{session_id}")
 async def get_session_detail(session_id: str) -> dict[str, Any]:
     """Get detailed session information.

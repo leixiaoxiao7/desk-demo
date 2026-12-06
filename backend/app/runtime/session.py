@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -68,6 +69,7 @@ class SessionRuntime:
         """
         self.state = state
         self.outbox = outbox
+        self.started_at_ms = int(time.time() * 1000)
         self._current_turn: asyncio.Task | None = None
         self._background: set[asyncio.Task] = set()
         self._closing = False

@@ -77,6 +77,21 @@ def _build_patient_view(patient: Any) -> dict[str, Any] | None:
     return profile_view_from_context(patient)
 
 
+async def _session_owner(sid: str) -> str | None:
+    """Return the patient profile id that owns this session, if known."""
+    existing = _registry.get(sid) or _registry.get_detached(sid)
+    if existing and existing.state.patient_id:
+        return existing.state.patient_id
+    try:
+        deps = get_deps()
+        snapshot = await deps.session_repo.load_session(sid)
+        if snapshot and snapshot.patient_id:
+            return snapshot.patient_id
+    except Exception:
+        logger.warning("Failed to resolve session owner for %s", sid, exc_info=True)
+    return None
+
+
 async def _load_memory_items(deps: Any, patient_id: str) -> list[dict[str, Any]]:
     """Load this patient's soft memories for the memory panel."""
     try:
@@ -236,8 +251,10 @@ async def websocket_endpoint(
     patient: str | None = Query(
         None, description="Patient the client is signed in as (patient portal)"
     ),
+    role: str | None = Query(None, description="monitor = read-only observer"),
 ):
     """WebSocket endpoint for voice desk sessions."""
+    is_monitor = role == "monitor"
     await websocket.accept()
 
     outbox = Outbox(websocket)
@@ -358,6 +375,67 @@ async def websocket_endpoint(
 
                 # Prioritize URL parameter for session_id
                 requested_session_id = sid or payload.session_id
+
+                if is_monitor:
+                    target_sid = requested_session_id
+                    if not target_sid:
+                        await outbox.close()
+                        await websocket.close(code=4404)
+                        return
+
+                    existing = _registry.get(target_sid) or _registry.get_detached(
+                        target_sid
+                    )
+                    if not existing or existing.state.ended:
+                        await outbox.close()
+                        await websocket.close(code=4404)
+                        return
+
+                    session = existing
+                    session.outbox.add_websocket(websocket, monitor=True)
+                    deps = get_deps()
+
+                    await outbox.send_json({
+                        "type": "hello_ack",
+                        "id": envelope.id,
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "session_id": target_sid,
+                            "restored": True,
+                            "server_version": "0.1.0",
+                            "providers": {
+                                "asr": "mock",
+                                "llm": "mock",
+                                "tts": "mock",
+                                "memory": "mock",
+                            },
+                            "langgraph": settings.use_langgraph,
+                            "capabilities": {
+                                "barge_in_vad": settings.enable_barge_in_vad,
+                            },
+                        },
+                    })
+
+                    snapshot = await deps.session_repo.load_session(target_sid)
+                    await _send_resume_views(
+                        outbox,
+                        session.state,
+                        deps,
+                        snapshot.messages if snapshot else [],
+                    )
+                    continue
+
+                if patient and requested_session_id:
+                    owner = await _session_owner(requested_session_id)
+                    if owner and owner != patient:
+                        logger.info(
+                            "Patient %s refused session %s owned by %s; starting a new one",
+                            patient,
+                            requested_session_id,
+                            owner,
+                        )
+                        requested_session_id = None
 
                 # Check for session resume
                 if requested_session_id:
@@ -964,7 +1042,7 @@ async def websocket_endpoint(
             session.outbox.remove_websocket(websocket)
 
             # Only detach if no more clients connected
-            if len(session.outbox._websockets) == 0:
+            if session.outbox.participant_count() == 0:
                 sid = session.state.session_id
                 if session.state.ended:
                     await _registry.remove(sid)

@@ -12,7 +12,7 @@
 |---|---|---|---|
 | Phase 0 | 契约审批（`ProfileView.patient_id` / `?role=monitor` / `/api/staff/live-sessions` / 行为变更） | 你 | ✅ 已批准（`docs/TECH_PLAN.md` §12.1 / §13.4 / §13.6 / §13.8 已同步） |
 | Phase 1 | 后端：统一 profile 构建器 + 患者编号下发 | A | ✅ 已完成 |
-| Phase 2 | 后端：监看 socket、患者隔离、实时会话列表 | A | ⬜ 待开始 |
+| Phase 2 | 后端：监看 socket、患者隔离、实时会话列表 | A | ✅ 已完成 |
 | Phase 3 | 前端核心：`protocol.ts` / `ws/client.ts` / `state/session.ts` / `state/liveSessions.ts` | C | ⬜ 待开始 |
 | Phase 4 | 视图：`PatientTag.vue` / `ReceptionistView` / `DeskView` | C | ⬜ 待开始 |
 | Phase 5 | 四标签页手工验收 | 你 | ⬜ 待开始 |
