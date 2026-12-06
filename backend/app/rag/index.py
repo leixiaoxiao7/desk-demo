@@ -159,8 +159,42 @@ class KnowledgeIndex:
             score = cosine_similarity(query_vec, chunk_vec)
             scores.append((i, score))
 
+        # Lexical boost: verbatim CJK bigram containment is a high-precision
+        # signal. Hash-embedding collision noise can otherwise outrank the
+        # exact namesake chunk (e.g. "黃美玲醫生嘅經驗" losing 黃美玲醫生).
+        cjk_bigrams = {
+            query[i:i + 2]
+            for i in range(len(query) - 1)
+            if all("一" <= c <= "鿿" for c in query[i:i + 2])
+        }
+        if cjk_bigrams:
+            scores = [
+                (
+                    idx,
+                    score + min(
+                        0.03 * sum(1 for b in cjk_bigrams if b in self.chunks[idx]["text"]),
+                        0.15,
+                    ),
+                )
+                for idx, score in scores
+            ]
+
         # Sort by score descending
         scores.sort(key=lambda x: x[1], reverse=True)
+
+        # Guaranteed inclusion: with a noisy (hash) embedder, a chunk whose
+        # text verbatim contains the query's name (≥3 CJK bigrams, e.g. a
+        # doctor's full name) can still land below top_k. Swap up to 2 such
+        # high-precision chunks in; they beat weak cosine tail hits.
+        if cjk_bigrams:
+            strong_tail = [
+                (idx, score)
+                for idx, score in scores[self.top_k:]
+                if sum(1 for b in cjk_bigrams if b in self.chunks[idx]["text"]) >= 3
+            ][: max(1, min(2, self.top_k - 1))]
+            if strong_tail:
+                head = scores[: self.top_k - len(strong_tail)]
+                scores = sorted(head + strong_tail, key=lambda x: x[1], reverse=True)
 
         # Filter and limit
         results = []

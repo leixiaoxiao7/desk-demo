@@ -417,6 +417,10 @@ async def test_profile_update_self_new_patient(service, repo):
     assert json.loads(patient["reading_aliases"]) == {"張": "章"}
     assert patient["consent_memory"] == 1
 
+    # Registering binds the session to the new patient so a follow-up booking
+    # in the same conversation links to this profile instead of staying anonymous.
+    assert session.patient_id == patient["patient_id"]
+
 
 @pytest.mark.asyncio
 async def test_profile_update_family_sets_proxy_confirmed_at(service, repo):

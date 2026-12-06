@@ -314,6 +314,33 @@ class TestKnowledgeIndex:
         assert len(results) <= 1
 
     @pytest.mark.asyncio
+    async def test_search_guarantees_strong_lexical_match(self, temp_index_dir, mock_embedder):
+        """A chunk verbatim containing the query's CJK name is never dropped,
+        even at top_k=1 where hash-collision noise could outrank it."""
+        chunks = [
+            {"doc_id": "d1", "title": "兒童疫苗", "section_lang": "中文", "text": "流感疫苗接種服務 兒童疫苗"},
+            {"doc_id": "d2", "title": "黃美玲醫生", "section_lang": "中文", "text": "黃美玲醫生 兒科專科 沙田分店"},
+            {"doc_id": "d3", "title": "Flu", "section_lang": "English", "text": "Flu vaccination service"},
+        ]
+        vectors = np.vstack([(await mock_embedder.embed([c["text"]]))[0] for c in chunks])
+        np.save(temp_index_dir / "kb.npy", vectors)
+        with open(temp_index_dir / "kb_meta.json", "w") as f:
+            json.dump({
+                "embedder_name": mock_embedder.name,
+                "embedder_dim": mock_embedder.dim,
+                "file_hashes": {},
+                "chunks": chunks,
+                "num_chunks": len(chunks),
+            }, f)
+
+        index = KnowledgeIndex(mock_embedder, index_dir=temp_index_dir, top_k=1, score_threshold=0.0)
+        index.load()
+        results = await index.search("黃美玲醫生嘅經驗")
+
+        assert len(results) == 1
+        assert results[0].title == "黃美玲醫生"
+
+    @pytest.mark.asyncio
     async def test_search_without_load_error(self, temp_index_dir, mock_embedder):
         """Test that search fails if index not loaded."""
         index = KnowledgeIndex(mock_embedder, index_dir=temp_index_dir)

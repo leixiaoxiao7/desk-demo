@@ -35,6 +35,15 @@ class TestResolveDoctor:
         assert resolve_doctor(clinic, "大文醫生") == "dr_chan_tm"
         assert resolve_doctor(clinic, "dr chen") == "dr_chen_wei"
 
+    def test_exact_match_new_doctors(self, clinic):
+        """Every branch has at least two doctors; new ones resolve exactly."""
+        assert resolve_doctor(clinic, "林曉彤") == "dr_lam_ht"
+        assert resolve_doctor(clinic, "林晓彤") == "dr_lam_ht"
+        assert resolve_doctor(clinic, "Dr Lam Hiu Tung") == "dr_lam_ht"
+        assert resolve_doctor(clinic, "何君豪") == "dr_ho_kh"
+        assert resolve_doctor(clinic, "dr ho") == "dr_ho_kh"
+        assert resolve_doctor(clinic, "何醫生") == "dr_ho_kh"
+
     def test_fuzzy_match_chinese(self, clinic):
         """Test fuzzy match on Chinese name."""
         # Small typo should still match

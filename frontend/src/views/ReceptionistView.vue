@@ -115,12 +115,23 @@
       <!-- Middle: Current Call -->
       <main class="conversation-main">
         <div class="main-header">
-          <h2>当前通话</h2>
-          <span v-if="state.phase === 'speaking'" class="ai-status">
+          <div class="view-tabs">
+            <button
+              v-for="v in viewTabs"
+              :key="v.key"
+              type="button"
+              :class="['view-tab', { active: currentView === v.key }]"
+              @click="currentView = v.key"
+            >
+              {{ v.label }}
+            </button>
+          </div>
+          <span v-if="currentView === 'call' && state.phase === 'speaking'" class="ai-status">
             <span class="dot online"></span> AI 正在回复
           </span>
         </div>
 
+        <div v-show="currentView === 'call'" class="call-view">
         <div class="conversation-box">
           <div class="box-header">
             <span class="title">实时对话</span>
@@ -186,6 +197,20 @@
             />
             <button class="btn-send" @click="sendTakeoverMessage">发送</button>
           </div>
+        </div>
+        </div>
+
+        <!-- 预约 / 患者 / 医生排班：均读取 SQLite 真实数据 -->
+        <div v-show="currentView === 'appointments'" class="view-panel">
+          <AppointmentsPanel />
+        </div>
+
+        <div v-show="currentView === 'search'" class="view-panel">
+          <PatientSearchPanel />
+        </div>
+
+        <div v-show="currentView === 'doctors'" class="view-panel">
+          <DoctorsPanel />
         </div>
       </main>
 
@@ -290,6 +315,9 @@ import { ref, computed, onMounted, onUnmounted } from "vue";
 import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover } from "../state/session";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
+import AppointmentsPanel from "../components/AppointmentsPanel.vue";
+import PatientSearchPanel from "../components/PatientSearchPanel.vue";
+import DoctorsPanel from "../components/DoctorsPanel.vue";
 import {
   deskStats,
   queue,
@@ -324,6 +352,15 @@ const takeoverMessage = ref("");
 const activeTab = ref("Trace");
 const tabs = ["Trace", "Memory", "Sources"];
 let durationTimer: number | null = null;
+
+type MainView = "call" | "appointments" | "search" | "doctors";
+const currentView = ref<MainView>("call");
+const viewTabs: { key: MainView; label: string }[] = [
+  { key: "call", label: "当前通话" },
+  { key: "appointments", label: "预约列表" },
+  { key: "search", label: "患者列表" },
+  { key: "doctors", label: "医生排班" },
+];
 
 const displaySessionId = computed(() => {
   const sid = getSessionId();
@@ -783,8 +820,12 @@ onUnmounted(() => {
 
 .conversation-main {
   flex: 1;
+  min-width: 0;
+  min-height: 0;
   padding: 1.5rem;
-  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .main-header {
@@ -792,6 +833,7 @@ onUnmounted(() => {
   justify-content: space-between;
   align-items: center;
   margin-bottom: 1.25rem;
+  flex: none;
 }
 
 .main-header h2 {
@@ -799,6 +841,55 @@ onUnmounted(() => {
   font-weight: 750;
   color: #102a26;
   margin: 0;
+}
+
+.view-tabs {
+  display: flex;
+  gap: 0.375rem;
+  padding: 0.3125rem;
+  background: #f2f7f6;
+  border-radius: 0.8125rem;
+}
+
+.view-tab {
+  padding: 0.5rem 0.9375rem;
+  border: none;
+  background: transparent;
+  color: #617a75;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border-radius: 0.625rem;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+
+.view-tab.active {
+  background: #fff;
+  color: #0f766e;
+  border: 1px solid #0f766e;
+}
+
+.call-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.view-panel {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  background: #fff;
+  border: 1px solid #dce8e5;
+  border-radius: 1.0625rem;
+  overflow: hidden;
+}
+
+.view-panel > * {
+  flex: 1;
+  min-height: 0;
 }
 
 .ai-status {

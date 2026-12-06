@@ -47,6 +47,11 @@
       "aliases": ["陳大文", "陈大文", "chan tai man", "dr chan tai man", "大文醫生"],
       "specialty": "family medicine", "languages": ["yue", "en"], "services": ["gp", "flu_vaccine"],
       "schedule": {"mon": ["am", "pm"], "wed": ["am", "pm"], "fri": ["am", "pm"]},
+      "profile": {
+        "yue": "集團創辦人之一，香港大學內外全科醫學士，家庭醫學專科，逾 25 年臨床經驗，擅長慢性病管理、長者醫療及常見呼吸道疾病。",
+        "en": "Co-founder of the group; MBBS (HKU) and specialist in family medicine with over 25 years of experience; focuses on chronic disease management, elderly care, and common respiratory conditions.",
+        "zh": "集团创办人之一，香港大学内外全科医学士，家庭医学专科，逾 25 年临床经验，擅长慢性病管理、长者医疗及常见呼吸道疾病。"
+      },
       "tts_alias": {}
     },
     {
@@ -55,6 +60,11 @@
       "aliases": ["陳偉", "陈伟", "chen wei", "dr chen wei", "dr chen"],
       "specialty": "family medicine", "languages": ["zh", "en"], "services": ["gp", "flu_vaccine"],
       "schedule": {"tue": ["am", "pm"], "thu": ["am", "pm"], "sat": ["am"]},
+      "profile": {
+        "yue": "香港中文大學醫學院畢業，家庭醫學專科，15 年臨床經驗，可以普通話應診，擅長呼吸道、腸胃疾病及普通科常見病。",
+        "en": "CUHK Medicine graduate and family medicine specialist with 15 years of experience; consults in Mandarin; focuses on respiratory, gastrointestinal, and general practice conditions.",
+        "zh": "香港中文大学医学院毕业，家庭医学专科，15 年临床经验，可以普通话应诊，擅长呼吸道、肠胃疾病及普通科常见病。"
+      },
       "tts_alias": {}
     },
     {
@@ -63,6 +73,11 @@
       "aliases": ["黃美玲", "黄美玲", "wong mei ling", "黃醫生", "黄医生", "dr wong"],
       "specialty": "paediatrics", "languages": ["yue", "en", "zh"], "services": ["child", "flu_vaccine"],
       "schedule": {"mon": ["am"], "tue": ["am"], "wed": ["am"], "thu": ["am"], "fri": ["am"]},
+      "profile": {
+        "yue": "兒科專科醫生，18 年兒科經驗，擅長嬰幼兒生長發展評估、兒童疫苗接種及常見兒科疾病，可以廣東話、普通話及英文應診。",
+        "en": "Specialist in paediatrics with 18 years of experience; child growth and development assessment, childhood vaccinations, and common paediatric conditions; consults in Cantonese, Mandarin, and English.",
+        "zh": "儿科专科医生，18 年儿科经验，擅长婴幼儿生长发展评估、儿童疫苗接种及常见儿科疾病，可以广东话、普通话及英文应诊。"
+      },
       "tts_alias": {}
     },
     {
@@ -71,6 +86,11 @@
       "aliases": ["李家輝", "李家辉", "lee ka fai", "李醫生", "李医生", "dr lee"],
       "specialty": "health check and vaccination", "languages": ["yue", "en"], "services": ["body_check", "flu_vaccine"],
       "schedule": {"tue": ["pm"], "thu": ["pm"], "sat": ["am", "pm"]},
+      "profile": {
+        "yue": "香港大學醫學院畢業，12 年經驗，專責身體檢查及疫苗接種，擅長體檢計劃設計、健康風險評估及流感疫苗接種。",
+        "en": "HKU Medicine graduate with 12 years of experience; leads health check and vaccination services; health screening design, health risk assessment, and flu vaccination.",
+        "zh": "香港大学医学院毕业，12 年经验，专责身体检查及疫苗接种，擅长体检计划设计、健康风险评估及流感疫苗接种。"
+      },
       "tts_alias": {}
     },
     {
@@ -79,7 +99,38 @@
       "aliases": ["曾家明", "tsang ka ming", "曾醫生", "曾医生", "dr tsang"],
       "specialty": "family medicine", "languages": ["yue", "en"], "services": ["gp", "flu_vaccine"],
       "schedule": {"mon": ["pm"], "wed": ["pm"], "fri": ["pm"]},
+      "profile": {
+        "yue": "家庭醫學專科，10 年臨床經驗，擅長皮膚小病、輕微外傷處理及普通科常見病。",
+        "en": "Family medicine specialist with 10 years of experience; minor skin conditions, minor injury care, and general practice conditions.",
+        "zh": "家庭医学专科，10 年临床经验，擅长皮肤小病、轻微外伤处理及普通科常见病。"
+      },
       "tts_alias": {"yue": {"曾家明": "增家明"}, "zh": {"曾家明": "增家明"}}
+    },
+    {
+      "id": "dr_lam_ht", "branch": "central",
+      "name": {"yue": "林曉彤醫生", "en": "Dr Lam Hiu Tung", "zh": "林晓彤医生"},
+      "aliases": ["林曉彤", "林晓彤", "lam hiu tung", "dr lam hiu tung", "林醫生", "林医生", "dr lam"],
+      "specialty": "paediatrics and health check", "languages": ["yue", "en"], "services": ["child", "body_check", "flu_vaccine"],
+      "schedule": {"tue": ["am", "pm"], "thu": ["am", "pm"], "sat": ["am"]},
+      "profile": {
+        "yue": "兒科及健康檢查醫生，14 年經驗，擅長兒童生長評估、女性健康檢查及疫苗接種。",
+        "en": "Paediatrics and health check doctor with 14 years of experience; child growth assessment, women's health screening, and vaccinations.",
+        "zh": "儿科及健康检查医生，14 年经验，擅长儿童生长评估、女性健康检查及疫苗接种。"
+      },
+      "tts_alias": {}
+    },
+    {
+      "id": "dr_ho_kh", "branch": "shatin",
+      "name": {"yue": "何君豪醫生", "en": "Dr Ho Kwan Ho", "zh": "何君豪医生"},
+      "aliases": ["何君豪", "ho kwan ho", "dr ho kwan ho", "何醫生", "何医生", "dr ho"],
+      "specialty": "health check and vaccination", "languages": ["yue", "en"], "services": ["body_check", "flu_vaccine"],
+      "schedule": {"tue": ["pm"], "thu": ["pm"], "sat": ["am"]},
+      "profile": {
+        "yue": "身體檢查及疫苗接種醫生，11 年經驗，擅長婚前體檢、職業健康檢查及流感疫苗接種。",
+        "en": "Health check and vaccination doctor with 11 years of experience; pre-marital screening, occupational health checks, and flu vaccination.",
+        "zh": "身体检查及疫苗接种医生，11 年经验，擅长婚前体检、职业健康检查及流感疫苗接种。"
+      },
+      "tts_alias": {}
     }
   ],
   "ambiguous_aliases": {

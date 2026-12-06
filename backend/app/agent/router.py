@@ -115,6 +115,7 @@ RULES: list[tuple[str, re.Pattern]] = [
             r"我(叫|姓)|我嘅名|我的名字|my name is|call me|叫我做|"
             r"[一-鿿]{2,4}[嘅的][一-鿿](字)?[，,。]|"
             r"(阿媽|媽媽|妈妈|阿爸|爸爸|個仔|儿子|個女|女儿|老公|老婆|太太|husband|wife)(叫|嘅名|個名|个名|的名字|'?s name)|"
+            r"\b(his|her)\s+name\s+is\b|"
             r"讀做|读作|pronounced|save.{0,20}name",
             re.IGNORECASE,
         ),
@@ -140,6 +141,7 @@ class RoutingContext:
     pending_action: dict | None  # Pending action if any
     last_skill: str | None  # Previous turn's skill
     is_short: bool  # Whether text is short (from voice.language.is_short)
+    offered_slots: bool = False  # True when find_available_slots offered slots awaiting a pick
 
 
 class Router:
@@ -237,6 +239,14 @@ class Router:
         # 2.5. Sticky - short text continues last skill
         if ctx.is_short and ctx.last_skill:
             return RouteResult(skill=ctx.last_skill, method="sticky")
+
+        # 2.6. Booking continuation - collecting details (name, service, time)
+        # or picking a offered slot must stay in booking so propose_booking /
+        # find_available_slots remain available. Without this, utterances like
+        # "His name is Bob, general test" or "Three PM I think" fall through to
+        # clinic_faq. RULES above still win for cancel, handoff, profile save, etc.
+        if ctx.last_skill == "booking":
+            return RouteResult(skill="booking", method="sticky")
 
         # 3. Embedding-based routing
         emb_result = self._route_embedding(ctx.text)

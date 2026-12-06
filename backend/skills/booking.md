@@ -26,6 +26,9 @@ abstain_template: abstain
    surname, then call identify_patient.
 3. Call find_available_slots. If the caller accepts several branches, pass them all in branches.
    Offer at most 3 slots, earliest first, each with doctor and branch.
+   If it returns doctor_ambiguous, name the candidate doctors with their branches and ask the
+   caller to pick one; if doctor_not_found, say you cannot find that doctor and offer to search
+   by branch or specialty instead.
 4. Wait until the caller picks one specific slot, then call propose_booking with that slot.
    If the caller already named an exact date and time, call find_available_slots with date and
    at_time; if that slot comes back, you may propose it in the same turn.

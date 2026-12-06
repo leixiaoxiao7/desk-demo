@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Literal
 
@@ -61,6 +61,7 @@ class Doctor:
     services: list[str]  # service_ids
     schedule: dict[str, list[PartOfDay]]  # mon/tue/... -> [am, pm]
     tts_alias: dict[Lang, dict[str, str]]  # lang -> {original: replacement}
+    profile: dict[str, str] = field(default_factory=dict)  # lang -> bio (履历)
 
 
 @dataclass(frozen=True)
@@ -185,6 +186,7 @@ def load_clinic(path: Path | str | None = None) -> Clinic:
             services=d["services"],
             schedule=d["schedule"],
             tts_alias=d["tts_alias"],
+            profile=d.get("profile", {}),
         )
         for d in data["doctors"]
     ]

@@ -243,6 +243,69 @@ def test_route_sticky_short_response(router):
     assert result.method == "sticky"
 
 
+def test_route_his_name_is_routes_profile(router):
+    """English family name during booking should save profile first (plan A)."""
+    ctx = RoutingContext(
+        text="His name is Bob，and he would like to do A general test。",
+        pending_action=None,
+        last_skill="booking",
+        is_short=False,
+    )
+    result = router.route(ctx)
+
+    assert result.skill == "profile"
+    assert result.method == "rule"
+
+
+def test_route_booking_continuation_availability(router):
+    """Vague availability replies stay in booking after an initial book intent."""
+    ctx = RoutingContext(
+        text="Whenever the doctor is available, I think.",
+        pending_action=None,
+        last_skill="booking",
+        is_short=False,
+    )
+    result = router.route(ctx)
+
+    assert result.skill == "booking"
+    assert result.method == "sticky"
+
+
+def test_route_slot_pick_continues_booking(router):
+    """A time/number reply after slots were offered stays in booking.
+
+    Regression for sess_83omo… turn 6 ("Three PMI think"): the utterance is
+    too long for the sticky rule (3 Latin words) and matches no booking rule,
+    so it fell through to clinic_faq, which has no propose_booking. With slots
+    pending it must continue booking instead.
+    """
+    ctx = RoutingContext(
+        text="Three PMI think",
+        pending_action=None,
+        last_skill="booking",
+        is_short=False,
+        offered_slots=True,
+    )
+    result = router.route(ctx)
+
+    assert result.skill == "booking"
+    assert result.method == "sticky"
+
+
+def test_route_slot_pick_requires_prior_booking(router):
+    """offered_slots alone must not hijack routing when last skill wasn't booking."""
+    ctx = RoutingContext(
+        text="你哋星期六開唔開？",
+        pending_action=None,
+        last_skill="clinic_faq",
+        is_short=False,
+        offered_slots=True,
+    )
+    result = router.route(ctx)
+
+    assert result.skill == "clinic_faq"
+
+
 def test_route_embedding_clinic_faq(router):
     """Test embedding-based routing for clinic FAQ."""
     ctx = RoutingContext(

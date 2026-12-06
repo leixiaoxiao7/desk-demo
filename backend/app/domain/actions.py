@@ -434,8 +434,9 @@ class ActionService:
     ) -> None:
         """Update patient's own profile."""
         phone = payload.get("phone")
+        is_new_patient = not session.patient_id
 
-        if not session.patient_id:
+        if is_new_patient:
             # New profile: check phone not already taken
             existing = await self.repo.execute(
                 "SELECT patient_id FROM patients WHERE phone = ?", (phone,), fetch_one=True
@@ -494,6 +495,15 @@ class ActionService:
                 now_dt.isoformat(),
             ),
         )
+
+        # A caller who just registered is now identified: bind the session to
+        # the new patient_id so the rest of this conversation (and any follow-up
+        # booking) links to the profile instead of staying anonymous.
+        # load_context reloads the profile from session.patient_id next turn.
+        if is_new_patient:
+            session.patient_id = patient_id
+            if self.session_repo:
+                await self.session_repo.update_session_patient(session.session_id, patient_id)
 
     async def _update_family_member(
         self, session: SessionContext, payload: dict[str, Any], now_dt: datetime

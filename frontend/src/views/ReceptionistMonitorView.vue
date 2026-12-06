@@ -76,7 +76,13 @@
               :class="['tab', { active: currentView === 'search' }]"
               @click="currentView = 'search'"
             >
-              患者查询
+              患者列表
+            </button>
+            <button
+              :class="['tab', { active: currentView === 'doctors' }]"
+              @click="currentView = 'doctors'"
+            >
+              医生排班
             </button>
           </div>
           <span v-if="currentView === 'call' && state.phase === 'speaking'" class="ai-status">
@@ -159,6 +165,11 @@
         <!-- Patient Search View -->
         <div v-show="currentView === 'search'" class="tab-content">
           <PatientSearchPanel />
+        </div>
+
+        <!-- Doctors Schedule View -->
+        <div v-show="currentView === 'doctors'" class="tab-content">
+          <DoctorsPanel />
         </div>
       </main>
 
@@ -261,13 +272,14 @@ import { connectSession, state, getSessionId, sendText, confirmAction as confirm
 import audioPlayer from "../audio/player";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
 import PatientSearchPanel from "../components/PatientSearchPanel.vue";
+import DoctorsPanel from "../components/DoctorsPanel.vue";
 
 const sessionDuration = ref(0);
 const isTakenOver = ref(false);
 const takeoverMessage = ref("");
 const activeTab = ref("Trace");
 const tabs = ["Trace", "Memory", "Sources"];
-const currentView = ref<'call' | 'appointments' | 'search'>('call');
+const currentView = ref<'call' | 'appointments' | 'search' | 'doctors'>('call');
 let durationTimer: number | null = null;
 
 const displaySessionId = computed(() => {

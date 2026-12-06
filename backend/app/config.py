@@ -64,7 +64,9 @@ class Settings(BaseSettings):
     ollama_host: str = Field(default="http://localhost:11434", alias="OLLAMA_HOST")
 
     # RAG settings
-    rag_top_k: int = Field(default=4, alias="RAG_TOP_K")
+    # 6, not 4: the mock HashEmbedder's hash-collision noise pushes exact-match
+    # chunks to rank ~5 (eval harness already runs with 6 — eval/run.py).
+    rag_top_k: int = Field(default=6, alias="RAG_TOP_K")
     rag_score_threshold: float = Field(default=0.35, alias="RAG_SCORE_THRESHOLD")
 
     # Static files

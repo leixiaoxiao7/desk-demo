@@ -138,6 +138,7 @@ async def route(state: GraphState, config: RunnableConfig) -> dict:
         pending_action=state.get("pending"),
         last_skill=turn.session.last_skill,
         is_short=is_short(state["user_text"]),
+        offered_slots=bool(getattr(turn.session, "offered_slots", None)),
     ))
 
     end_ms = int(time.time() * 1000)

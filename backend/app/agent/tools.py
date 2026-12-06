@@ -267,6 +267,78 @@ def decide_terminal(results: list[dict]) -> dict | None:
 # ====================
 
 
+def resolve_booking_party(
+    patient,
+    *,
+    for_whom: str,
+    relation: Relation | None,
+    patient_name: str | None,
+    phone: str | None,
+) -> tuple[str, str, Relation | None]:
+    """Fill patient_name and phone per booking SOP for self/family bookings.
+
+    Returns (patient_name, phone, relation_for_payload).
+    """
+    from app.protocol.errors import DomainError, ErrorCode
+
+    if for_whom == "other":
+        if not patient_name or not phone:
+            raise DomainError(
+                ErrorCode.TOOL_ARGS_INVALID,
+                "patient_name and phone are required when for_whom is other",
+            )
+        return patient_name, phone, None
+
+    if patient is None:
+        raise DomainError(
+            ErrorCode.IDENTITY_REQUIRED,
+            "Must be identified to book for self or family",
+        )
+
+    if not phone:
+        phone = patient.phone
+
+    if for_whom == "self":
+        if not patient_name:
+            patient_name = patient.name_zh or patient.name_en or patient.preferred_call
+        if not patient_name or not phone:
+            raise DomainError(
+                ErrorCode.TOOL_ARGS_INVALID,
+                "Could not resolve patient name for self booking",
+            )
+        return patient_name, phone, None
+
+    if for_whom == "family":
+        if not relation:
+            raise DomainError(
+                ErrorCode.TOOL_ARGS_INVALID,
+                "relation is required when for_whom is family",
+            )
+        if not patient_name:
+            matches = [m for m in patient.family if m.relation == relation]
+            if len(matches) == 1:
+                member = matches[0]
+                patient_name = member.name_zh or member.name_en
+            elif len(matches) > 1:
+                raise DomainError(
+                    ErrorCode.FAMILY_MEMBER_AMBIGUOUS,
+                    f"Multiple family members with relation {relation}",
+                )
+            else:
+                raise DomainError(
+                    ErrorCode.FAMILY_MEMBER_NOT_FOUND,
+                    f"No family member with relation {relation} in confirmed profile",
+                )
+        if not patient_name or not phone:
+            raise DomainError(
+                ErrorCode.TOOL_ARGS_INVALID,
+                "Could not resolve family member for booking",
+            )
+        return patient_name, phone, relation
+
+    raise DomainError(ErrorCode.TOOL_ARGS_INVALID, f"Invalid for_whom: {for_whom}")
+
+
 def validate_at_time_requires_date(args: FindSlotsArgs) -> str | None:
     """Validate that at_time requires date per §7.7 and DEV_STEPS.
 
@@ -483,16 +555,31 @@ class ToolRegistry:
         doctor_language = args.get("doctor_language")
         earliest = args.get("earliest", False)
 
-        # Map doctor name to doctor_id
+        # Map doctor name to doctor_id via the domain resolver.
+        # The resolver handles titles (陳醫生/Dr Chan), aliases, fuzzy ASR
+        # typos, and — critically — ambiguous names: "陳醫生" must ask the
+        # caller which Dr Chan, not silently pick the first substring match.
         doctor_id = None
         if doctor_name:
-            doctor_name_folded = doctor_name.casefold().replace(" ", "")
-            for doc in clinic_data.get("doctors", []):
-                doc_names = [doc.get("name", {}).get("yue", ""), doc.get("name", {}).get("en", ""), doc.get("name", {}).get("zh", "")]
-                doc_names.extend(doc.get("aliases", []))
-                if any(doctor_name_folded in str(n).casefold().replace(" ", "") for n in doc_names if n):
-                    doctor_id = doc.get("id")
-                    break
+            from app.domain import resolve_doctor
+            from app.protocol.errors import DomainError, ErrorCode
+
+            try:
+                doctor_id = resolve_doctor(_get_clinic(), doctor_name)
+            except DomainError as e:
+                if e.code == ErrorCode.DOCTOR_AMBIGUOUS:
+                    return {
+                        "tool": "find_available_slots",
+                        "slots": [],
+                        "error": "doctor_ambiguous",
+                        "candidates": e.candidates,
+                    }
+                return {
+                    "tool": "find_available_slots",
+                    "slots": [],
+                    "error": "doctor_not_found",
+                    "query": doctor_name,
+                }
 
         # Map branch names to branch_ids
         branch_ids = None
@@ -753,6 +840,21 @@ class ToolRegistry:
         patient_name = args.get("patient_name")
         phone = args.get("phone")
 
+        patient_ctx = None
+        patient_id = turn.session.patient_id if hasattr(turn.session, "patient_id") else None
+        if patient_id:
+            profile_store = getattr(deps, "profile_store", None)
+            if profile_store:
+                patient_ctx = await profile_store.get_context(patient_id)
+
+        patient_name, phone, relation = resolve_booking_party(
+            patient_ctx,
+            for_whom=for_whom,
+            relation=relation,
+            patient_name=patient_name,
+            phone=phone,
+        )
+
         # Map doctor name to doctor_id (accept a bare doctor id too)
         clinic_data = getattr(deps, "clinic_data", {})
         doctor_id = None
@@ -796,7 +898,7 @@ class ToolRegistry:
             "start": slot_start,
             "patient_name": patient_name,
             "phone": phone,
-            "patient_id": turn.session.patient_id if hasattr(turn.session, "patient_id") else None,
+            "patient_id": patient_id,
             "relation": relation if for_whom == "family" else None,
         }
 

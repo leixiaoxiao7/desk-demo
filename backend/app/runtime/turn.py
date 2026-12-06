@@ -22,6 +22,7 @@ from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
 from app.voice.language import decide_langs, detect_lang, is_short
 from app.voice.normalize import normalize_transcript
+from app.voice.script import transcript_display_text
 from app.voice.speech import SpeechOutput
 
 if TYPE_CHECKING:
@@ -324,17 +325,6 @@ class TurnPipeline:
 
                     text = normalize_transcript(result.text)
 
-                    # Emit transcript
-                    await turn.emit("transcript_final", {
-                        "text": result.text,
-                        "lang": result.lang,
-                    })
-
-                    # Write user message to DB. A blank transcript would
-                    # replay as an empty bubble on every resume.
-                    if not is_blank_transcript(text):
-                        self._spawn_background_fn(self._write_user_message(turn, result.text, result.lang))
-
                     # Store ASR result in trace. Auto has no single forced locale.
                     turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
                     turn.trace.lang["asr_reported"] = result.lang
@@ -357,6 +347,29 @@ class TurnPipeline:
                         # Only override yue → zh if simplified-only detected
                         elif asr_reported == "yue" and script_lang == "zh":
                             asr_reported = "zh"
+
+                    # Transcript display script follows the language the caller
+                    # spoke, mirroring the assistant display rule (Mandarin →
+                    # Simplified, Cantonese → Traditional). The zh-HK recognizer
+                    # transcribes Mandarin speech in Traditional characters. The
+                    # raw text stays untouched for language detection and the LLM.
+                    display_text = transcript_display_text(
+                        result.text,
+                        self.session.lang_mode,
+                        asr_reported,
+                        self.session.last_user_lang,
+                    )
+
+                    # Emit transcript
+                    await turn.emit("transcript_final", {
+                        "text": display_text,
+                        "lang": result.lang,
+                    })
+
+                    # Write user message to DB. A blank transcript would
+                    # replay as an empty bubble on every resume.
+                    if not is_blank_transcript(text):
+                        self._spawn_background_fn(self._write_user_message(turn, display_text, result.lang))
 
                     # Check low confidence
                     if result.confidence and result.confidence < 0.7:

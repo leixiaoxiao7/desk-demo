@@ -1,6 +1,6 @@
 ---
 name: clinic_faq
-description: Answer clinic questions using knowledge base search. Covers opening hours, fees, locations, and policies.
+description: Answer clinic questions using knowledge base search. Covers the group introduction, opening hours, fees, locations, and policies.
 examples:
   - 你哋星期六開唔開？
   - 中環分店地址係邊？
@@ -10,6 +10,8 @@ examples:
   - 旺角分店幾點開門？
   - 有冇流感疫苗打？
   - Is there a body check service?
+  - 你们医疗集团是干什么的？
+  - 你哋集團有咩醫生？
 tools:
   - search_knowledge
   - decline

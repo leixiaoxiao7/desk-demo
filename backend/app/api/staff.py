@@ -430,12 +430,13 @@ async def update_appointment(ref: str, request: UpdateAppointmentRequest) -> dic
             tuple(values),
         )
 
-        # Write action_log
+        # Write action_log (unique action_id per write — PK is (action_id, version),
+        # reusing staff_{ref} would 500 every repeat PATCH on the same appointment)
         await deps.repo.execute(
             """INSERT INTO action_log (action_id, version, kind, session_id, payload_hash, result_json, created_at)
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
-                f"staff_{ref}",
+                f"staff_{ref}_{clock.now().strftime('%Y%m%d%H%M%S%f')}",
                 1,
                 "staff_update_appointment",
                 "staff",
@@ -542,13 +543,146 @@ async def get_staff_overview() -> dict[str, Any]:
 
 
 # ====================
+# Doctor directory & schedule
+# ====================
+
+
+@router.get("/api/staff/doctors")
+async def list_doctors() -> dict[str, Any]:
+    """List all doctors with branch/service names and weekly schedule.
+
+    Returns:
+        {doctors: [{id, name, name_yue, name_en, branch_id, branch_name, specialty,
+                    languages, service_ids, service_names, schedule}]}
+    """
+    deps = get_deps()
+
+    try:
+        branches = {b["id"]: b for b in deps.clinic_data.get("branches", [])}
+        services = {s["id"]: s for s in deps.clinic_data.get("services", [])}
+
+        doctors = []
+        for d in deps.clinic_data.get("doctors", []):
+            branch = branches.get(d["branch"], {})
+            doctors.append({
+                "id": d["id"],
+                "name": d.get("name", {}).get("zh", d["id"]),
+                "name_yue": d.get("name", {}).get("yue", ""),
+                "name_en": d.get("name", {}).get("en", ""),
+                "branch_id": d["branch"],
+                "branch_name": branch.get("name", {}).get("zh", d["branch"]),
+                "specialty": d.get("specialty", ""),
+                "languages": d.get("languages", []),
+                "profile": d.get("profile", {}),
+                "service_ids": d.get("services", []),
+                "service_names": [
+                    services.get(sid, {}).get("name", {}).get("zh", sid)
+                    for sid in d.get("services", [])
+                ],
+                "schedule": d.get("schedule", {}),
+            })
+
+        return {"doctors": doctors}
+
+    except Exception as e:
+        logger.error(f"Failed to list doctors: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list doctors")
+
+
+@router.get("/api/staff/doctors/{doctor_id}/week")
+async def get_doctor_week_schedule(doctor_id: str, start: str | None = None) -> dict[str, Any]:
+    """Get a doctor's 7-day schedule with booked/available slots.
+
+    Args:
+        doctor_id: Doctor identifier
+        start: Week start date (YYYY-MM-DD), defaults to today (HK time)
+
+    Returns:
+        {doctor_id, week_start, days: [{date, weekday, closed, parts,
+            slots: [{start, time, booked, patient_name}]}]}
+    """
+    from datetime import date as date_cls, datetime, timedelta
+
+    from app.domain.clinic import load_clinic
+    from app.domain.schedule import doctor_slots
+
+    deps = get_deps()
+
+    try:
+        clinic = load_clinic()
+        doctor = clinic.get_doctor(doctor_id)
+        if not doctor:
+            raise HTTPException(status_code=404, detail="Doctor not found")
+
+        # Week range
+        if start:
+            try:
+                week_start = date_cls.fromisoformat(start)
+            except ValueError:
+                raise HTTPException(status_code=400, detail="Invalid start date, expected YYYY-MM-DD")
+        else:
+            week_start = clock.today()
+        week_end = week_start + timedelta(days=6)
+
+        # Booked slots this week. DB stores start either naive local ("2026-12-07T09:00",
+        # seed) or tz-aware isoformat (runtime bookings) — normalize to naive HK local key.
+        rows = await deps.repo.execute(
+            """SELECT start, patient_name FROM appointments
+               WHERE doctor_id = ? AND status = 'booked'
+                 AND DATE(start) >= ? AND DATE(start) <= ?""",
+            (doctor_id, week_start.isoformat(), week_end.isoformat()),
+            fetch_all=True,
+        )
+        booked_map: dict[str, str] = {}
+        for r in rows:
+            try:
+                dt = datetime.fromisoformat(r["start"])
+                if dt.tzinfo is not None:
+                    dt = dt.astimezone(clock.TIMEZONE).replace(tzinfo=None)
+                booked_map[dt.strftime("%Y-%m-%dT%H:%M")] = r["patient_name"]
+            except (ValueError, TypeError):
+                continue
+
+        weekdays = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+        days = []
+        for i in range(7):
+            d = week_start + timedelta(days=i)
+            weekday = weekdays[d.weekday()]
+            slots = []
+            for slot_dt in doctor_slots(clinic, doctor_id, d):
+                key = slot_dt.strftime("%Y-%m-%dT%H:%M")
+                patient_name = booked_map.get(key)
+                slots.append({
+                    "start": key,
+                    "time": slot_dt.strftime("%H:%M"),
+                    "booked": patient_name is not None,
+                    "patient_name": patient_name,
+                })
+            days.append({
+                "date": d.isoformat(),
+                "weekday": weekday,
+                "closed": d.isoformat() in clinic.group.closed_dates,
+                "parts": doctor.schedule.get(weekday, []),
+                "slots": slots,
+            })
+
+        return {"doctor_id": doctor_id, "week_start": week_start.isoformat(), "days": days}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get doctor week schedule: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get doctor week schedule")
+
+
+# ====================
 # Appointments & Patients
 # ====================
 
 
 @router.get("/api/staff/appointments/today")
 async def get_today_appointments(status: str | None = None) -> dict[str, Any]:
-    """Get today's appointments with patient and doctor details.
+    """Get upcoming appointments (next 7 days) with patient and doctor details.
 
     Args:
         status: Optional filter by status (booked/cancelled)
@@ -561,14 +695,14 @@ async def get_today_appointments(status: str | None = None) -> dict[str, Any]:
     deps = get_deps()
 
     try:
-        today_start = clock.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+        now = clock.now().isoformat()
 
-        # Build query
+        # Build query - get appointments from now to +7 days
         sql = """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
                         phone, patient_id, relation, status, created_by, created_at
                  FROM appointments
-                 WHERE DATE(start) = DATE(?)"""
-        params: list[Any] = [today_start]
+                 WHERE start >= ? AND start < datetime(?, '+7 days')"""
+        params: list[Any] = [now, now]
 
         if status:
             sql += " AND status = ?"
@@ -599,62 +733,157 @@ async def get_today_appointments(status: str | None = None) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Failed to get today appointments")
 
 
-@router.get("/api/staff/patients/search")
-async def search_patient(phone: str) -> dict[str, Any]:
-    """Search patient by phone number.
+def _mask_patient_phone(patient: dict[str, Any]) -> None:
+    phone = patient.get("phone") or ""
+    patient["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
+    if "phone" in patient:
+        del patient["phone"]
 
-    Args:
-        phone: Patient phone number
+
+async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
+    """Load patient profile, family, appointments, and relationship graph for staff UI."""
+    rows = await deps.repo.execute(
+        "SELECT * FROM patients WHERE patient_id = ?", (patient_id,), fetch_all=True
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="Patient not found")
+
+    patient = dict(rows[0])
+    _mask_patient_phone(patient)
+
+    family = await deps.repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ? ORDER BY created_at",
+        (patient_id,),
+        fetch_all=True,
+    )
+
+    appointments = await deps.repo.execute(
+        """SELECT ref, doctor_id, branch_id, service_id, start,
+                  patient_name, relation, status, created_by, created_at
+           FROM appointments
+           WHERE patient_id = ?
+           ORDER BY start DESC
+           LIMIT 20""",
+        (patient_id,),
+        fetch_all=True,
+    )
+
+    for apt in appointments:
+        doctor = next((d for d in deps.clinic_data.get("doctors", []) if d["id"] == apt["doctor_id"]), None)
+        apt["doctor_name"] = doctor.get("name", {}).get("zh", "Unknown") if doctor else "Unknown"
+        service = next((s for s in deps.clinic_data.get("services", []) if s["id"] == apt["service_id"]), None)
+        apt["service_name"] = service.get("name", {}).get("zh", "Unknown") if service else "Unknown"
+
+    center_name = patient.get("preferred_call") or patient.get("name_zh") or patient.get("name_en") or "本人"
+    links: list[dict[str, Any]] = []
+
+    for fm in family:
+        links.append({
+            "link_id": fm["member_id"],
+            "kind": "family_profile",
+            "relation": fm["relation"],
+            "name": fm.get("name_zh") or fm.get("name_en") or "未命名",
+            "member_id": fm["member_id"],
+        })
+
+    seen_proxy: set[tuple[str, str]] = set()
+    for apt in appointments:
+        rel = apt.get("relation") or "self"
+        if rel == "self":
+            continue
+        key = (apt.get("patient_name") or "", rel)
+        if key in seen_proxy:
+            continue
+        seen_proxy.add(key)
+        # Skip if already covered by family profile with same relation+name
+        if any(
+            (l["kind"] == "family_profile" and l["relation"] == rel
+             and l["name"] == apt.get("patient_name"))
+            for l in links
+        ):
+            continue
+        links.append({
+            "link_id": f"apt_{apt['ref']}",
+            "kind": "appointment_proxy",
+            "relation": rel,
+            "name": apt.get("patient_name") or "未命名",
+            "appointment_ref": apt["ref"],
+        })
+
+    return {
+        "patient": patient,
+        "family": family,
+        "appointments": appointments,
+        "relationships": {
+            "center": {
+                "patient_id": patient_id,
+                "name": center_name,
+                "relation": "self",
+            },
+            "links": links,
+        },
+    }
+
+
+@router.get("/api/staff/patients")
+async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any]:
+    """List patients for staff directory (optional name/phone filter).
 
     Returns:
-        {patient: {patient_id, phone, name_zh, name_en, preferred_call, lang_pref, ...},
-         family: [{member_id, relation, name_zh, name_en, ...}],
-         appointments: [{ref, start, doctor_name, service_name, status, ...}]}
+        {patients: [{patient_id, phone_last4, name_zh, name_en, preferred_call, lang_pref,
+                     family_count, appointment_count, created_at}]}
     """
     deps = get_deps()
 
     try:
-        # Find patient
+        sql = """SELECT patient_id, phone, name_zh, name_en, preferred_call, lang_pref, created_at,
+                        (SELECT COUNT(*) FROM family_members fm WHERE fm.patient_id = patients.patient_id)
+                            AS family_count,
+                        (SELECT COUNT(*) FROM appointments a WHERE a.patient_id = patients.patient_id
+                            AND a.status = 'booked') AS upcoming_count
+                 FROM patients"""
+        params: list[Any] = []
+
+        if q and q.strip():
+            like = f"%{q.strip()}%"
+            sql += """ WHERE phone LIKE ? OR name_zh LIKE ? OR name_en LIKE ?
+                         OR preferred_call LIKE ? OR patient_id LIKE ?"""
+            params.extend([like, like, like, like, like])
+
+        sql += " ORDER BY updated_at DESC LIMIT ?"
+        params.append(min(max(limit, 1), 200))
+
+        rows = await deps.repo.execute(sql, tuple(params), fetch_all=True)
+        patients = []
+        for row in rows:
+            item = dict(row)
+            _mask_patient_phone(item)
+            patients.append(item)
+
+        return {"patients": patients, "total": len(patients)}
+
+    except Exception as e:
+        logger.error(f"Failed to list patients: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to list patients")
+
+
+@router.get("/api/staff/patients/search")
+async def search_patient(phone: str) -> dict[str, Any]:
+    """Search patient by phone number (exact match).
+
+    Returns same payload as GET /api/staff/patients/{patient_id}.
+    """
+    deps = get_deps()
+
+    try:
         patients = await deps.repo.execute(
-            "SELECT * FROM patients WHERE phone = ?", (phone,), fetch_all=True
+            "SELECT patient_id FROM patients WHERE phone = ?", (phone,), fetch_all=True
         )
 
         if not patients:
             raise HTTPException(status_code=404, detail="Patient not found")
 
-        patient = patients[0]
-        patient_id = patient["patient_id"]
-
-        # Mask phone
-        patient["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
-        del patient["phone"]
-
-        # Get family members
-        family = await deps.repo.execute(
-            "SELECT * FROM family_members WHERE patient_id = ?", (patient_id,), fetch_all=True
-        )
-
-        # Get appointments (last 20)
-        appointments = await deps.repo.execute(
-            """SELECT ref, doctor_id, branch_id, service_id, start,
-                      patient_name, relation, status, created_by, created_at
-               FROM appointments
-               WHERE patient_id = ?
-               ORDER BY start DESC
-               LIMIT 20""",
-            (patient_id,),
-            fetch_all=True,
-        )
-
-        # Enrich appointments
-        for apt in appointments:
-            doctor = next((d for d in deps.clinic_data.get("doctors", []) if d["id"] == apt["doctor_id"]), None)
-            apt["doctor_name"] = doctor.get("name", {}).get("zh", "Unknown") if doctor else "Unknown"
-
-            service = next((s for s in deps.clinic_data.get("services", []) if s["id"] == apt["service_id"]), None)
-            apt["service_name"] = service.get("name", {}).get("zh", "Unknown") if service else "Unknown"
-
-        return {"patient": patient, "family": family, "appointments": appointments}
+        return await _patient_staff_detail(deps, patients[0]["patient_id"])
 
     except HTTPException:
         raise
@@ -663,13 +892,26 @@ async def search_patient(phone: str) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Failed to search patient")
 
 
+@router.get("/api/staff/patients/{patient_id}")
+async def get_patient(patient_id: str) -> dict[str, Any]:
+    """Get full patient record with family and relationship graph."""
+    deps = get_deps()
+    try:
+        return await _patient_staff_detail(deps, patient_id)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get patient: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get patient")
+
+
 @router.get("/api/staff/doctor/{doctor_id}/appointments")
 async def get_doctor_appointments(doctor_id: str, date: str | None = None) -> dict[str, Any]:
     """Get appointments for a specific doctor.
 
     Args:
         doctor_id: Doctor identifier
-        date: Optional date filter (YYYY-MM-DD), defaults to today
+        date: Optional date filter (YYYY-MM-DD), defaults to next 7 days
 
     Returns:
         {appointments: [{ref, start, patient_name, phone_last4, service_name, status, ...}]}
@@ -677,17 +919,29 @@ async def get_doctor_appointments(doctor_id: str, date: str | None = None) -> di
     deps = get_deps()
 
     try:
-        target_date = date or clock.now().date().isoformat()
-
-        appointments = await deps.repo.execute(
-            """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
-                      phone, patient_id, relation, status, created_by, created_at
-               FROM appointments
-               WHERE doctor_id = ? AND DATE(start) = ?
-               ORDER BY start ASC""",
-            (doctor_id, target_date),
-            fetch_all=True,
-        )
+        if date:
+            # Specific date query
+            appointments = await deps.repo.execute(
+                """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
+                          phone, patient_id, relation, status, created_by, created_at
+                   FROM appointments
+                   WHERE doctor_id = ? AND DATE(start) = ?
+                   ORDER BY start ASC""",
+                (doctor_id, date),
+                fetch_all=True,
+            )
+        else:
+            # Next 7 days
+            now = clock.now().isoformat()
+            appointments = await deps.repo.execute(
+                """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
+                          phone, patient_id, relation, status, created_by, created_at
+                   FROM appointments
+                   WHERE doctor_id = ? AND start >= ? AND start < datetime(?, '+7 days')
+                   ORDER BY start ASC""",
+                (doctor_id, now, now),
+                fetch_all=True,
+            )
 
         # Enrich
         for apt in appointments:

@@ -79,6 +79,11 @@ def _generate_doctors_md(clinic_path: Path) -> str:
         if schedule_parts:
             lines.append(f"- **應診時間**：{'; '.join(schedule_parts)}")
 
+        # Bio / 履歷
+        bio_yue = doctor.profile.get("yue")
+        if bio_yue:
+            lines.append(f"- **履歷**：{bio_yue}")
+
         lines.append("")
 
     # English section
@@ -125,6 +130,11 @@ def _generate_doctors_md(clinic_path: Path) -> str:
                 schedule_parts.append(f"{day_name} {parts_str}")
         if schedule_parts:
             lines.append(f"- **Consultation hours**: {'; '.join(schedule_parts)}")
+
+        # Bio
+        bio_en = doctor.profile.get("en")
+        if bio_en:
+            lines.append(f"- **Profile**: {bio_en}")
 
         lines.append("")
 

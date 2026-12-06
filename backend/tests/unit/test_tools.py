@@ -11,8 +11,11 @@ from app.agent.tools import (
     DeclineArgs,
     decide_terminal,
     readback_key,
+    resolve_booking_party,
     validate_at_time_requires_date,
 )
+from app.memory.profile_store import FamilyMember, PatientContext
+from app.protocol.errors import DomainError, ErrorCode
 from app.agent.prompts import build_system_prompt
 from app.safety import SafetyGuard, CrisisHit
 
@@ -80,6 +83,68 @@ def test_find_slots_args_branches_max_length():
     # Invalid: 4 branches
     with pytest.raises(ValidationError):
         FindSlotsArgs(branches=["Central", "Mong Kok", "Sha Tin", "Causeway Bay"])
+
+
+def test_resolve_booking_party_self_fills_from_profile():
+    """李太 books for herself without repeating name/phone."""
+    patient = PatientContext(
+        patient_id="P0002",
+        phone="92345678",
+        name_zh="李美儀",
+        preferred_call="李太",
+        family=[],
+    )
+    name, phone, rel = resolve_booking_party(
+        patient, for_whom="self", relation=None, patient_name=None, phone=None
+    )
+    assert name == "李美儀"
+    assert phone == "92345678"
+    assert rel is None
+
+
+def test_resolve_booking_party_spouse_from_family():
+    """After spouse is saved, family booking fills Bob from profile."""
+    patient = PatientContext(
+        patient_id="P0002",
+        phone="92345678",
+        name_zh="李美儀",
+        family=[
+            FamilyMember(
+                member_id="F0002",
+                relation="spouse",
+                name_en="Bob",
+            ),
+        ],
+    )
+    name, phone, rel = resolve_booking_party(
+        patient,
+        for_whom="family",
+        relation="spouse",
+        patient_name=None,
+        phone=None,
+    )
+    assert name == "Bob"
+    assert phone == "92345678"
+    assert rel == "spouse"
+
+
+def test_resolve_booking_party_spouse_missing_raises():
+    """Booking for spouse before save fails with FAMILY_MEMBER_NOT_FOUND."""
+    patient = PatientContext(
+        patient_id="P0002",
+        phone="92345678",
+        name_zh="李美儀",
+        family=[FamilyMember(member_id="F0001", relation="son", name_zh="李子軒")],
+    )
+    with pytest.raises(DomainError) as exc:
+        resolve_booking_party(
+            patient,
+            for_whom="family",
+            relation="spouse",
+            patient_name=None,
+            phone=None,
+        )
+    assert exc.value.code == ErrorCode.FAMILY_MEMBER_NOT_FOUND
 
 
 def test_propose_booking_args_extra_forbid():
@@ -553,6 +618,53 @@ def test_build_messages_restates_language_after_history():
         "system",
     ]
     assert "REPLY_LANGUAGE: English" in messages[-1].content
+
+
+class TestFindAvailableSlotsDoctorResolution:
+    """find_available_slots must resolve doctor names via the domain resolver:
+    exact/alias/fuzzy matches, and ambiguous names surfaced to the caller
+    instead of silently picking the first substring match."""
+
+    @staticmethod
+    def _make():
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from app.agent.tools import ToolRegistry
+
+        class FakeRepo:
+            async def get_booked_slots(self):
+                return []
+
+        clinic_data = json.loads(
+            (Path(__file__).parent.parent.parent / "data" / "clinic.json").read_text()
+        )
+        turn = SimpleNamespace(reply_lang="yue", session=SimpleNamespace(offered_slots=set()))
+        deps = SimpleNamespace(clinic_data=clinic_data, repo=FakeRepo())
+        return ToolRegistry(), turn, deps
+
+    async def test_ambiguous_doctor_returns_candidates(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots({"doctor": "陳醫生"}, turn, deps)
+        assert result["slots"] == []
+        assert result["error"] == "doctor_ambiguous"
+        ids = {c["id"] for c in result["candidates"]}
+        assert ids == {"dr_chan_tm", "dr_chen_wei"}
+
+    async def test_unknown_doctor_returns_not_found(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots({"doctor": "Dr Smith"}, turn, deps)
+        assert result["slots"] == []
+        assert result["error"] == "doctor_not_found"
+
+    async def test_new_doctor_resolves_and_offers_slots(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots({"doctor": "林曉彤"}, turn, deps)
+        assert "error" not in result
+        assert result["slots"]
+        assert all(s["doctor_id"] == "dr_lam_ht" for s in result["slots"])
+        assert all(s["branch_id"] == "central" for s in result["slots"])
 
 
 def test_build_system_prompt_with_patient():

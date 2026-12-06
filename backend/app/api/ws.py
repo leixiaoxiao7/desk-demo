@@ -759,6 +759,26 @@ async def websocket_endpoint(
                         # Update session pending
                         session.state.pending = None
 
+                        # Refresh cached profile after family/self updates so the
+                        # UI and the next booking turn see the new family member.
+                        if (
+                            result.get("ok")
+                            and session.state.patient_id
+                            and result.get("kind") == "profile_update"
+                        ):
+                            try:
+                                ctx = await deps.profile_store.get_context(
+                                    session.state.patient_id
+                                )
+                                if ctx:
+                                    session.state.patient = ctx
+                                await _send_patient_views(outbox, session.state, deps)
+                            except Exception:
+                                logger.warning(
+                                    "Failed to refresh patient after profile confirm",
+                                    exc_info=True,
+                                )
+
                         # Emit action_result
                         await outbox.send_json({
                             "type": "action_result",

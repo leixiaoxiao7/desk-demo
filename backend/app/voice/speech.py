@@ -21,6 +21,7 @@ from app.protocol.events import Lang
 from app.voice.gates import SentenceGates, strip_markers
 from app.voice.lexicon import Lexicon
 from app.voice.speak import normalize_for_tts
+from app.voice.script import adjust_display_script
 from app.voice.splitter import SentenceSplitter
 
 if TYPE_CHECKING:
@@ -150,6 +151,7 @@ class SpeechOutput:
         display_text, spoken_text = templates.render(
             key, self.reply_lang, display_formatted, spoken_formatted
         )
+        display_text = adjust_display_script(display_text, self.reply_lang)
 
         # Observability: let clients/eval know which template was played
         await self.deps.outbox.emit("template_played", {"key": key})
@@ -168,7 +170,11 @@ class SpeechOutput:
         Like templates, the text is already vetted — it is either fixed
         wording or a sentence this session has displayed before.
         """
-        await self._enqueue_raw(text.strip(), self._prepare_spoken_text(text))
+        raw = text.strip()
+        await self._enqueue_raw(
+            adjust_display_script(raw, self.reply_lang),
+            self._prepare_spoken_text(text),
+        )
 
     async def finish(self) -> None:
         """Flush splitter and wait until TTS queue empty.
@@ -292,7 +298,7 @@ class SpeechOutput:
             return
 
         # Sentence allowed: prepare for TTS
-        display_text = sentence.strip()
+        display_text = adjust_display_script(sentence.strip(), self.reply_lang)
         spoken_text = self._prepare_spoken_text(sentence)
 
         await self._enqueue_raw(display_text, spoken_text)
