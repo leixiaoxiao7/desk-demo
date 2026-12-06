@@ -89,8 +89,9 @@ class Outbox:
                 dead_sockets = []
                 for ws in self._websockets:
                     try:
-                        if isinstance(msg, bytes) and ws in self._monitors:
-                            continue
+                        # 2026-12-06 amendment to plan2 contract (d): monitors
+                        # receive TTS binary frames too, so the reception tab
+                        # can play the selected session's audio.
                         if isinstance(msg, bytes):
                             await ws.send_bytes(msg)
                         else:

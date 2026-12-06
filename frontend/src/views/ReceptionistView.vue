@@ -335,7 +335,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, reactive, onMounted, onUnmounted } from "vue";
+import { ref, computed, reactive, watch, onMounted, onUnmounted } from "vue";
 import {
   createEmptySessionState,
   sendHumanMessageTo,
@@ -345,6 +345,7 @@ import {
   endSession,
   type SessionHandle,
 } from "../state/session";
+import audioPlayer from "../audio/player";
 import PatientTag from "../components/PatientTag.vue";
 import DemoBadge from "../components/DemoBadge.vue";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
@@ -499,15 +500,37 @@ function cancelPending(): void {
 
 onMounted(() => {
   startLiveSessions();
+  // 2026-12-06: restored by user decision (plan2 amendment) — the
+  // reception tab plays the selected session's TTS again.
+  void audioPlayer.initialize();
   durationTimer = window.setInterval(() => {
     nowTick.value = Date.now();
   }, 1000);
 });
 
+// Play audio from whichever live session is selected.
+let unbindAudio: (() => void) | null = null;
+watch(
+  current,
+  (row) => {
+    unbindAudio?.();
+    unbindAudio = null;
+    if (row) {
+      // markRaw'd client: unwrap the reactive proxy type for TS (see Phase 4).
+      const handle = row.handle as unknown as SessionHandle;
+      unbindAudio = audioPlayer.bindClient(handle.client);
+    }
+  },
+  { immediate: true },
+);
+
 onUnmounted(() => {
   if (durationTimer !== null) {
     clearInterval(durationTimer);
   }
+  unbindAudio?.();
+  unbindAudio = null;
+  audioPlayer.release();
   stopLiveSessions();
 });
 </script>
@@ -759,9 +782,13 @@ onUnmounted(() => {
 }
 
 .queue-item.active {
-  box-shadow: 0 0.25rem 0.5rem rgba(23, 75, 67, 0.15);
-  border: 2px solid #0f766e;
-  background: rgba(15, 118, 110, 0.05);
+  /* Opaque fill: a translucent teal let the green sidebar show through
+     and the selected card vanished into the background. */
+  background: #fff7ed;
+  border: 2px solid #d97706;
+  box-shadow:
+    inset 0.28rem 0 0 #f59e0b,
+    0 0.35rem 0.85rem rgba(15, 23, 42, 0.22);
 }
 
 .queue-item .side-bar {
