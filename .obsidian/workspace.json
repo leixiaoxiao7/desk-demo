@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "docs/review_1.md",
+                "file": "docs/FINAL_SPRINT_PLAN.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "review_1"
+              "title": "FINAL_SPRINT_PLAN"
             }
           }
         ]
@@ -189,5 +189,26 @@
     }
   },
   "active": "01ce6a90975a2e09",
-  "lastOpenFiles": []
+  "lastOpenFiles": [
+    "frontend/vite.config.ts.timestamp-1796469671483-9441a4391b094.mjs",
+    "docs/DEV_ASSESSMENT_24H.md",
+    "backend/evalset/results/mock_1796469619917.json",
+    "backend/tests/integration/test_vad_auto_send.py",
+    "backend/evalset/results/mock_1796469313600.json",
+    "backend/evalset/results/mock_1796469157989.json",
+    "frontend/vite.config.ts.timestamp-1796468698767-6949e3d59c8778.mjs",
+    "backend/evalset/results/mock_1796468677578.json",
+    "backend/evalset/results/mock_1796468670684.json",
+    "backend/evalset/results/mock_1796468176585.json",
+    "frontend/dist/assets/index-BHsPnCaF.css",
+    "frontend/dist/assets/index-DCLSE9AT.js",
+    "docs/ui/README.md",
+    "docs/ui/roles/patient.jpg",
+    "docs/ui/roles/receptionist.jpg",
+    "docs/ui/roles/doctor.jpg",
+    "docs/ui/roles/admin.jpg",
+    "docs/d4_surnames.md",
+    "docs/build_log.md",
+    "docs/review_1.md"
+  ]
 }
