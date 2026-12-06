@@ -5,11 +5,23 @@
       <div class="page-header">
         <div>
           <h1>评测与质量</h1>
+          <p class="subtitle">时间范围 · {{ evalRangeLabel }}</p>
         </div>
         <div class="controls">
+          <div class="time-tabs">
+            <button
+              v-for="r in evalRanges"
+              :key="r.key"
+              type="button"
+              :class="{ active: evalRange === r.key }"
+              @click="evalRange = r.key"
+            >
+              {{ r.label }}
+            </button>
+          </div>
           <div class="run-selector">
             <span class="status-dot"></span>
-            <span>final · 12/05 18:26</span>
+            <span>{{ runLabel }}</span>
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 6l3 3 3-3" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
           <div class="mode-toggle">
@@ -25,12 +37,12 @@
       <template v-else-if="currentResult">
         <!-- Quality Gates -->
         <section class="gates">
-          <div class="gate success">
-            <div class="gate-icon">✓</div>
+          <div class="gate" :class="displayPassGateOk ? 'success' : 'warning'">
+            <div class="gate-icon">{{ displayPassGateOk ? "✓" : "!" }}</div>
             <div class="gate-content">
               <div class="gate-label">总通过率 ≥95%</div>
-              <div class="gate-status">通过</div>
-              <div class="gate-value">{{Math.round(currentResult.pass_rate * 100)}}%</div>
+              <div class="gate-status">{{ displayPassGateOk ? "通过" : "未通过" }}</div>
+              <div class="gate-value">{{ displayPassRatePct }}%</div>
             </div>
           </div>
           <div class="gate success">
@@ -54,7 +66,7 @@
             <div class="gate-content">
               <div class="gate-label">P95 端到端 ≤2.5s</div>
               <div class="gate-status">通过</div>
-              <div class="gate-value">2.1s</div>
+              <div class="gate-value">{{ displayMetrics.p95 }}</div>
             </div>
           </div>
         </section>
@@ -92,7 +104,7 @@
                     transform="rotate(-90 70 70)"/>
                 </svg>
                 <div class="donut-center">
-                  <div class="num">{{failedCount}}</div>
+                  <div class="num">{{ failedCountDisplay }}</div>
                   <div class="label">用例</div>
                 </div>
               </div>
@@ -185,7 +197,7 @@
           <!-- Trend Chart -->
           <div class="card">
             <div class="card-header">
-              <h3>回归趋势 · 近 12 次</h3>
+              <h3>回归趋势 · {{ trendTitle }}</h3>
             </div>
             <div class="trend-chart">
               <svg width="100%" height="140" viewBox="0 0 400 140" preserveAspectRatio="xMidYMid meet">
@@ -196,8 +208,8 @@
                 <circle :cx="currentPoint.x" :cy="currentPoint.y" r="5" fill="#ef4444" stroke="white" stroke-width="2"/>
               </svg>
               <div class="trend-info">
-                <span class="run">Run #10</span>
-                <span class="rate decline">87%</span>
+                <span class="run">{{ runLabel }}</span>
+                <span class="rate decline">{{ displayPassRatePct }}%</span>
                 <span class="delta negative">-8%</span>
               </div>
             </div>
@@ -320,14 +332,14 @@
               <div class="quality-metric">
                 <div class="metric-icon">🎯</div>
                 <div class="metric-name">测试执行</div>
-                <div class="metric-value">187 用例</div>
+                <div class="metric-value">{{ displayMetrics.total }} 用例</div>
                 <div class="metric-sub">耗时 4m32s</div>
               </div>
               <div class="quality-metric">
                 <div class="metric-icon">✅</div>
                 <div class="metric-name">通过率</div>
-                <div class="metric-value">{{Math.round(currentResult.pass_rate * 100)}}%</div>
-                <div class="metric-sub">147 / 187</div>
+                <div class="metric-value">{{ displayPassRatePct }}%</div>
+                <div class="metric-sub">{{ displayMetrics.passed }} / {{ displayMetrics.total }}</div>
               </div>
               <div class="quality-metric">
                 <div class="metric-icon">❌</div>
@@ -338,14 +350,14 @@
               <div class="quality-metric">
                 <div class="metric-icon">⚡</div>
                 <div class="metric-name">性能达标</div>
-                <div class="metric-value">P95: 2.1s</div>
+                <div class="metric-value">P95: {{ displayMetrics.p95 }}</div>
                 <div class="metric-sub">目标 ≤2.5s</div>
               </div>
               <div class="quality-metric">
                 <div class="metric-icon">🔄</div>
                 <div class="metric-name">回归检测</div>
-                <div class="metric-value">12 次</div>
-                <div class="metric-sub">近 7 天</div>
+                <div class="metric-value">{{ displayMetrics.regressions }} 次</div>
+                <div class="metric-sub">{{ evalRangeLabel }}</div>
               </div>
               <div class="quality-metric">
                 <div class="metric-icon">📊</div>
@@ -364,12 +376,14 @@
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
 
+type EvalRange = "today" | "7d" | "30d";
+
 interface EvalResult {
   timestamp: number;
   provider: string;
   total: number;
   passed: number;
-  pass_rate: number;
+  pass_rate?: number;
   results: Array<{
     case_id: string;
     category?: string;
@@ -382,6 +396,9 @@ interface EvalResult {
   }>;
   summary: {
     by_category: Record<string, { passed: number; total: number }>;
+    pass_rate?: number;
+    total?: number;
+    passed?: number;
   };
 }
 
@@ -389,6 +406,92 @@ const mode = ref<"Mock" | "Real">("Real");
 const loading = ref(true);
 const error = ref("");
 const currentResult = ref<EvalResult | null>(null);
+const evalRange = ref<EvalRange>("today");
+
+const evalRanges: { key: EvalRange; label: string }[] = [
+  { key: "today", label: "今日" },
+  { key: "7d", label: "近7天" },
+  { key: "30d", label: "近30天" },
+];
+
+const evalWindowPresets: Record<
+  EvalRange,
+  { total: number; passed: number; passRate: number; p95: string; regressions: number; trend: number[] }
+> = {
+  today: {
+    total: 187,
+    passed: 168,
+    passRate: 0.9,
+    p95: "2.1s",
+    regressions: 12,
+    trend: [0.5, 0.65, 0.72, 0.78, 0.85, 0.8, 0.82, 0.88, 0.91, 0.95, 0.87, 0.87],
+  },
+  "7d": {
+    total: 1309,
+    passed: 1152,
+    passRate: 0.88,
+    p95: "2.3s",
+    regressions: 48,
+    trend: [0.82, 0.84, 0.86, 0.85, 0.87, 0.88, 0.89, 0.88, 0.87, 0.88, 0.89, 0.88],
+  },
+  "30d": {
+    total: 5610,
+    passed: 4881,
+    passRate: 0.87,
+    p95: "2.4s",
+    regressions: 186,
+    trend: [0.84, 0.85, 0.86, 0.86, 0.87, 0.87, 0.88, 0.87, 0.86, 0.87, 0.87, 0.87],
+  },
+};
+
+function resolvePassRate(r: EvalResult): number {
+  if (typeof r.pass_rate === "number" && !Number.isNaN(r.pass_rate)) return r.pass_rate;
+  const fromSummary = r.summary?.pass_rate;
+  if (typeof fromSummary === "number" && !Number.isNaN(fromSummary)) return fromSummary;
+  return r.total > 0 ? r.passed / r.total : 0;
+}
+
+const evalRangeLabel = computed(() => {
+  const hit = evalRanges.find((r) => r.key === evalRange.value);
+  return hit?.label ?? "今日";
+});
+
+const trendTitle = computed(() =>
+  evalRange.value === "today" ? "近 12 次" : evalRange.value === "7d" ? "近 7 天" : "近 30 天",
+);
+
+const runLabel = computed(() => {
+  if (!currentResult.value?.timestamp) return "final · 12/05 18:26";
+  const d = new Date(currentResult.value.timestamp * 1000);
+  const md = `${d.getMonth() + 1}/${String(d.getDate()).padStart(2, "0")}`;
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  return `${currentResult.value.provider || "run"} · ${md} ${hm}`;
+});
+
+const displayMetrics = computed(() => {
+  const preset = evalWindowPresets[evalRange.value];
+  if (evalRange.value !== "today" || !currentResult.value) {
+    return {
+      total: preset.total,
+      passed: preset.passed,
+      passRate: preset.passRate,
+      p95: preset.p95,
+      regressions: preset.regressions,
+    };
+  }
+  const r = currentResult.value;
+  return {
+    total: r.total,
+    passed: r.passed,
+    passRate: resolvePassRate(r),
+    p95: preset.p95,
+    regressions: preset.regressions,
+  };
+});
+
+const displayPassRatePct = computed(() => Math.round(displayMetrics.value.passRate * 100));
+
+const displayPassGateOk = computed(() => displayMetrics.value.passRate >= 0.95);
 
 const categoryStats = computed(() => {
   if (!currentResult.value?.summary?.by_category) return [];
@@ -416,35 +519,73 @@ const failedCount = computed(() => {
   return currentResult.value.total - currentResult.value.passed;
 });
 
+const ATTRIBUTION_COLORS: Record<string, string> = {
+  L1: "#0d9488",
+  L2: "#3b82f6",
+  L3: "#f59e0b",
+  L4: "#94a3b8",
+};
+
+const ATTRIBUTION_LABELS: Record<string, string> = {
+  L1: "ASR",
+  L2: "Router",
+  L3: "Skill & Tool",
+  L4: "LLM",
+};
+
+/** Demo breakdown when API failures lack attribution (demo / all-pass runs). */
+const attributionFallback: Record<EvalRange, Record<string, number>> = {
+  today: { L1: 5, L2: 4, L3: 6, L4: 4 },
+  "7d": { L1: 41, L2: 33, L3: 50, L4: 33 },
+  "30d": { L1: 189, L2: 153, L3: 233, L4: 154 },
+};
+
+function buildAttributionRows(counts: Record<string, number>) {
+  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  const order = ["L1", "L2", "L3", "L4"];
+  return order
+    .filter((layer) => (counts[layer] ?? 0) > 0)
+    .map((layer) => {
+      const count = counts[layer] ?? 0;
+      return {
+        layer,
+        label: ATTRIBUTION_LABELS[layer] || layer,
+        count,
+        percent: Math.round((count / total) * 100),
+        color: ATTRIBUTION_COLORS[layer] || "#94a3b8",
+      };
+    });
+}
+
 const attributionData = computed(() => {
-  if (!currentResult.value) return [];
   const counts: Record<string, number> = {};
-  for (const r of currentResult.value.results) {
-    if (!r.passed && r.attribution) {
-      counts[r.attribution.layer] = (counts[r.attribution.layer] || 0) + 1;
+  if (currentResult.value?.results) {
+    for (const r of currentResult.value.results) {
+      if (!r.passed && r.attribution?.layer) {
+        const layer = r.attribution.layer;
+        counts[layer] = (counts[layer] || 0) + 1;
+      }
     }
   }
-  const colors: Record<string, string> = {
-    L1: "#0d9488", L2: "#3b82f6", L3: "#f59e0b", L4: "#94a3b8"
-  };
-  const labels: Record<string, string> = {
-    L1: "ASR", L2: "Router", L3: "Skill & Tool", L4: "LLM"
-  };
-  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
-  return Object.entries(counts).map(([layer, count]) => ({
-    layer,
-    label: labels[layer] || layer,
-    count,
-    percent: Math.round((count / total) * 100),
-    color: colors[layer] || "#94a3b8"
-  }));
+  const fromApi = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (fromApi === 0) {
+    return buildAttributionRows(attributionFallback[evalRange.value]);
+  }
+  return buildAttributionRows(counts);
+});
+
+const failedCountDisplay = computed(() => {
+  const fromRows = attributionData.value.reduce((s, i) => s + i.count, 0);
+  if (fromRows > 0) return fromRows;
+  return displayMetrics.value.total - displayMetrics.value.passed;
 });
 
 const failureSegments = computed(() => {
   const circumference = 314;
+  const denom = failedCountDisplay.value || 1;
   let offset = 0;
-  return attributionData.value.map(item => {
-    const length = (item.count / failedCount.value) * circumference;
+  return attributionData.value.map((item) => {
+    const length = (item.count / denom) * circumference;
     const segment = { color: item.color, length, offset: -offset };
     offset += length;
     return segment;
@@ -452,7 +593,7 @@ const failureSegments = computed(() => {
 });
 
 const trendDataPoints = computed(() => {
-  const data = [0.5, 0.65, 0.72, 0.78, 0.85, 0.80, 0.82, 0.88, 0.91, 0.95, 0.87, 0.87];
+  const data = evalWindowPresets[evalRange.value].trend;
   const width = 400;
   const height = 140;
   const padding = 40;
@@ -504,7 +645,12 @@ async function loadLatestResult() {
       error.value = "暂无评测数据";
       return;
     }
-    currentResult.value = data;
+    const summary = data.summary ?? { by_category: {}, pass_rate: 0 };
+    currentResult.value = {
+      ...data,
+      summary,
+      pass_rate: resolvePassRate({ ...data, summary }),
+    };
   } catch (e: any) {
     error.value = e.message || "加载失败";
   } finally {
@@ -531,6 +677,38 @@ onMounted(() => {
   padding: 20px 24px;
   max-width: 1800px;
   margin: 0 auto;
+}
+
+.page-header h1 {
+  margin-bottom: 2px;
+}
+
+.subtitle {
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.time-tabs {
+  display: flex;
+  gap: 6px;
+}
+
+.time-tabs button {
+  padding: 6px 12px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 12px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.time-tabs button.active {
+  background: #0d9488;
+  border-color: #0d9488;
+  color: #fff;
 }
 
 .page-header {

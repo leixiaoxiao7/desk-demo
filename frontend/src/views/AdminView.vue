@@ -5,7 +5,18 @@
       <div class="page-header">
         <div>
           <h1>运营大盘</h1>
-          <p class="subtitle">更新于 14:32 · 演示数据</p>
+          <p class="subtitle">更新于 14:32 · 演示数据 · {{ rangeSubtitle }}</p>
+        </div>
+        <div class="time-tabs">
+          <button
+            v-for="r in ranges"
+            :key="r.key"
+            type="button"
+            :class="{ active: adminRange === r.key }"
+            @click="setAdminRange(r.key)"
+          >
+            {{ r.label }}
+          </button>
         </div>
       </div>
 
@@ -13,10 +24,10 @@
       <section class="kpi-grid">
         <div class="kpi">
           <div class="kpi-top">
-            <span class="kpi-label">今日来电</span>
+            <span class="kpi-label">{{ callsLabel }}</span>
             <span class="trend up">+12%</span>
           </div>
-          <div class="kpi-value">248</div>
+          <div class="kpi-value">{{ fmtNum(kpi.callsToday) }}</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,20 14,18 28,15 42,16 56,13 70,11 84,8 100,6" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -27,7 +38,7 @@
             <span class="kpi-label">接通率</span>
             <span class="trend up">+0.6%</span>
           </div>
-          <div class="kpi-value">98.4%</div>
+          <div class="kpi-value">{{ kpi.answeredRate }}%</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,16 14,15 28,14 42,15 56,13 70,12 84,11 100,10" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -38,7 +49,7 @@
             <span class="kpi-label">预约完成</span>
             <span class="trend up">+5.3%</span>
           </div>
-          <div class="kpi-value">169</div>
+          <div class="kpi-value">{{ fmtNum(extra.appt) }}</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,22 14,20 28,18 42,17 56,14 70,12 84,9 100,7" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -49,7 +60,7 @@
             <span class="kpi-label">预约转化率</span>
             <span class="trend up">+3.2%</span>
           </div>
-          <div class="kpi-value">68%</div>
+          <div class="kpi-value">{{ extra.conv }}%</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,18 14,17 28,16 42,14 56,13 70,11 84,10 100,9" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -60,7 +71,7 @@
             <span class="kpi-label">AI 自动完成率</span>
             <span class="trend up">+4.1%</span>
           </div>
-          <div class="kpi-value">86%</div>
+          <div class="kpi-value">{{ kpi.autoCompleteRate }}%</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,20 14,18 28,16 42,15 56,13 70,10 84,8 100,6" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -68,10 +79,10 @@
 
         <div class="kpi">
           <div class="kpi-top">
-            <span class="kpi-label">转人工</span>
-            <span class="trend down">-2</span>
+            <span class="kpi-label">人工接手率</span>
+            <span class="trend down">{{ kpi.handedOffPct }}%</span>
           </div>
-          <div class="kpi-value">35</div>
+          <div class="kpi-value">{{ fmtNum(kpi.handedOff) }}</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,10 14,11 28,13 42,12 56,14 70,16 84,17 100,18" fill="none" stroke="#ef4444" stroke-width="2"/>
           </svg>
@@ -82,7 +93,7 @@
             <span class="kpi-label">平均通话时长</span>
             <span class="trend down">-8s</span>
           </div>
-          <div class="kpi-value">1m42s</div>
+          <div class="kpi-value">{{ fmtDuration(extra.avgSec) }}</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,8 14,9 28,11 42,10 56,13 70,14 84,15 100,16" fill="none" stroke="#f59e0b" stroke-width="2"/>
           </svg>
@@ -93,7 +104,7 @@
             <span class="kpi-label">节省人力成本</span>
             <span class="trend up">+9%</span>
           </div>
-          <div class="kpi-value">¥18,420</div>
+          <div class="kpi-value">{{ fmtMoney(extra.savings) }}</div>
           <svg class="sparkline" width="100%" height="24" viewBox="0 0 100 24" preserveAspectRatio="none">
             <polyline points="0,20 14,18 28,16 42,14 56,11 70,8 84,6 100,4" fill="none" stroke="#10b981" stroke-width="2"/>
           </svg>
@@ -102,26 +113,35 @@
 
       <!-- Main Grid -->
       <div class="grid">
-        <!-- 24H Distribution -->
+        <!-- Call distribution -->
         <div class="card span-2">
           <div class="card-header">
-            <h3>24 小时来电分布</h3>
+            <h3>{{ chartTitle }}</h3>
             <div class="legend">
               <span class="legend-item"><i class="dot ai"></i>AI自动</span>
-              <span class="legend-item"><i class="dot human"></i>转人工</span>
+              <span class="legend-item"><i class="dot human"></i>人工接手</span>
             </div>
           </div>
           <div class="chart-container">
             <div class="y-labels">
               <span>80</span><span>60</span><span>40</span><span>20</span><span>0</span>
             </div>
-            <div class="bars">
+            <div v-if="adminRange === 'today'" class="bars">
               <div v-for="h in 24" :key="h" class="bar-col">
                 <div class="bar-stack">
                   <div class="bar ai" :style="{height: getHourlyAI(h) + 'px'}"></div>
                   <div class="bar human" :style="{height: getHourlyHuman(h) + 'px'}"></div>
                 </div>
                 <span class="x-label">{{h-1}}</span>
+              </div>
+            </div>
+            <div v-else class="bars bars-week">
+              <div v-for="(b, idx) in trendBars" :key="idx" class="bar-col">
+                <div class="bar-stack">
+                  <div class="bar ai" :style="{height: b.aiH + 'px'}"></div>
+                  <div class="bar human" :style="{height: b.humanH + 'px'}"></div>
+                </div>
+                <span class="x-label">{{ b.label }}</span>
               </div>
             </div>
           </div>
@@ -136,12 +156,12 @@
             <div class="donut">
               <svg width="140" height="140" viewBox="0 0 140 140">
                 <circle cx="70" cy="70" r="50" fill="none" stroke="#f1f5f9" stroke-width="28"/>
-                <circle cx="70" cy="70" r="50" fill="none" stroke="#0d9488" stroke-width="28" stroke-dasharray="163 314" transform="rotate(-90 70 70)"/>
-                <circle cx="70" cy="70" r="50" fill="none" stroke="#3b82f6" stroke-width="28" stroke-dasharray="88 314" stroke-dashoffset="-163" transform="rotate(-90 70 70)"/>
-                <circle cx="70" cy="70" r="50" fill="none" stroke="#f59e0b" stroke-width="28" stroke-dasharray="63 314" stroke-dashoffset="-251" transform="rotate(-90 70 70)"/>
+                <circle cx="70" cy="70" r="50" fill="none" stroke="#0d9488" stroke-width="28" :stroke-dasharray="`${langDonut.yueLen} 314`" transform="rotate(-90 70 70)"/>
+                <circle cx="70" cy="70" r="50" fill="none" stroke="#3b82f6" stroke-width="28" :stroke-dasharray="`${langDonut.enLen} 314`" :stroke-dashoffset="langDonut.enOff" transform="rotate(-90 70 70)"/>
+                <circle cx="70" cy="70" r="50" fill="none" stroke="#f59e0b" stroke-width="28" :stroke-dasharray="`${langDonut.zhLen} 314`" :stroke-dashoffset="langDonut.zhOff" transform="rotate(-90 70 70)"/>
               </svg>
               <div class="donut-center">
-                <div class="num">248</div>
+                <div class="num">{{ fmtNum(kpi.callsToday) }}</div>
                 <div class="label">来电</div>
               </div>
             </div>
@@ -149,21 +169,21 @@
               <div class="lang-row">
                 <span class="dot yue"></span>
                 <span class="name">粤语</span>
-                <span class="pct">52%</span>
+                <span class="pct">{{ mix.yue }}%</span>
                 <div class="bar-bg"><div class="bar-fill" style="width:82%"></div></div>
                 <span class="rate">82%</span>
               </div>
               <div class="lang-row">
                 <span class="dot en"></span>
                 <span class="name">English</span>
-                <span class="pct">28%</span>
+                <span class="pct">{{ mix.en }}%</span>
                 <div class="bar-bg"><div class="bar-fill" style="width:91%"></div></div>
                 <span class="rate">91%</span>
               </div>
               <div class="lang-row">
                 <span class="dot zh"></span>
                 <span class="name">普通话</span>
-                <span class="pct">20%</span>
+                <span class="pct">{{ mix.zh }}%</span>
                 <div class="bar-bg"><div class="bar-fill" style="width:88%"></div></div>
                 <span class="rate">88%</span>
               </div>
@@ -194,33 +214,33 @@
             <div class="funnel-step">
               <div class="step-bar" style="width:100%; background:#0ea5e9">
                 <span class="step-label">来电咨询</span>
-                <span class="step-value">248</span>
+                <span class="step-value">{{ fmtNum(funnel.calls) }}</span>
               </div>
               <span class="step-rate">100%</span>
             </div>
             <div class="funnel-step">
-              <div class="step-bar" style="width:92%; background:#06b6d4">
+              <div class="step-bar" :style="{width: funnel.answeredPct + '%', background:'#06b6d4'}">
                 <span class="step-label">接通成功</span>
-                <span class="step-value">228</span>
+                <span class="step-value">{{ fmtNum(funnel.answered) }}</span>
               </div>
-              <span class="step-rate">92%</span>
-              <span class="step-drop">-20</span>
+              <span class="step-rate">{{ funnel.answeredPct }}%</span>
+              <span class="step-drop">-{{ funnel.calls - funnel.answered }}</span>
             </div>
             <div class="funnel-step">
-              <div class="step-bar" style="width:85%; background:#14b8a6">
+              <div class="step-bar" :style="{width: funnel.intentPct + '%', background:'#14b8a6'}">
                 <span class="step-label">意向明确</span>
-                <span class="step-value">211</span>
+                <span class="step-value">{{ fmtNum(funnel.intent) }}</span>
               </div>
-              <span class="step-rate">85%</span>
-              <span class="step-drop">-17</span>
+              <span class="step-rate">{{ funnel.intentPct }}%</span>
+              <span class="step-drop">-{{ funnel.answered - funnel.intent }}</span>
             </div>
             <div class="funnel-step">
-              <div class="step-bar" style="width:68%; background:#10b981">
+              <div class="step-bar" :style="{width: funnel.conv + '%', background:'#10b981'}">
                 <span class="step-label">完成预约</span>
-                <span class="step-value">169</span>
+                <span class="step-value">{{ fmtNum(funnel.appt) }}</span>
               </div>
-              <span class="step-rate">68%</span>
-              <span class="step-drop">-42</span>
+              <span class="step-rate">{{ funnel.conv }}%</span>
+              <span class="step-drop">-{{ funnel.intent - funnel.appt }}</span>
             </div>
           </div>
         </div>
@@ -323,47 +343,17 @@
         <!-- Peak Hours -->
         <div class="card">
           <div class="card-header">
-            <h3>高峰时段分析</h3>
+            <h3>{{ peakTitle }}</h3>
           </div>
           <div class="peak-analysis">
-            <div class="peak-item">
-              <div class="peak-time">15:00-17:00</div>
+            <div v-for="p in peakItems" :key="p.time" class="peak-item">
+              <div class="peak-time">{{ p.time }}</div>
               <div class="peak-bar">
-                <div class="peak-fill" style="width:95%"></div>
+                <div class="peak-fill" :style="{width: p.width + '%'}"></div>
               </div>
               <div class="peak-stats">
-                <span>125 通</span>
-                <span class="warn">饱和</span>
-              </div>
-            </div>
-            <div class="peak-item">
-              <div class="peak-time">09:00-11:00</div>
-              <div class="peak-bar">
-                <div class="peak-fill" style="width:75%"></div>
-              </div>
-              <div class="peak-stats">
-                <span>93 通</span>
-                <span class="ok">正常</span>
-              </div>
-            </div>
-            <div class="peak-item">
-              <div class="peak-time">13:00-15:00</div>
-              <div class="peak-bar">
-                <div class="peak-fill" style="width:68%"></div>
-              </div>
-              <div class="peak-stats">
-                <span>85 通</span>
-                <span class="ok">正常</span>
-              </div>
-            </div>
-            <div class="peak-item">
-              <div class="peak-time">19:00-21:00</div>
-              <div class="peak-bar">
-                <div class="peak-fill" style="width:62%"></div>
-              </div>
-              <div class="peak-stats">
-                <span>77 通</span>
-                <span class="ok">正常</span>
+                <span>{{ p.count }}</span>
+                <span :class="p.status">{{ p.statusText }}</span>
               </div>
             </div>
           </div>
@@ -389,7 +379,7 @@
               </tr>
             </thead>
             <tbody>
-              <tr v-for="c in recentCalls" :key="c.id">
+              <tr v-for="c in recentCallsDisplay" :key="c.id">
                 <td>{{c.time}}</td>
                 <td class="mono">{{c.phone}}</td>
                 <td><span class="badge" :class="c.lang">{{c.langText}}</span></td>
@@ -408,6 +398,147 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from "vue";
+import { adminRange, adminSnapshot, setAdminRange } from "../demo/store";
+import { patients } from "../demo/scenario";
+import type { AdminRange } from "../demo/types";
+
+const ranges: { key: AdminRange; label: string }[] = [
+  { key: "today", label: "今日" },
+  { key: "7d", label: "近7天" },
+  { key: "30d", label: "近30天" },
+];
+
+const extras: Record<
+  AdminRange,
+  { savings: number; appt: number; conv: number; avgSec: number }
+> = {
+  today: { savings: 18420, appt: 169, conv: 68, avgSec: 102 },
+  "7d": { savings: 132840, appt: 1268, conv: 68, avgSec: 105 },
+  "30d": { savings: 582960, appt: 5586, conv: 69, avgSec: 108 },
+};
+
+const kpi = computed(() => adminSnapshot.value.kpi);
+const mix = computed(() => adminSnapshot.value.mix);
+const extra = computed(() => extras[adminRange.value]);
+
+const rangeSubtitle = computed(() => {
+  if (adminRange.value === "today") return "今日";
+  if (adminRange.value === "7d") return "近7天";
+  return "近30天";
+});
+
+const callsLabel = computed(() =>
+  adminRange.value === "today" ? "今日来电" : "累计来电",
+);
+
+const chartTitle = computed(() => {
+  if (adminRange.value === "today") return "24 小时来电分布";
+  if (adminRange.value === "7d") return "近7天来电分布";
+  return "近30天来电分布";
+});
+
+const peakTitle = computed(() => {
+  if (adminRange.value === "today") return "高峰时段分析";
+  if (adminRange.value === "7d") return "高峰日期分析";
+  return "高峰周期分析";
+});
+
+const trendBars = computed(() => {
+  const trend = adminSnapshot.value.trend;
+  const max = Math.max(...trend.map((t) => t.auto + t.handedOff), 1);
+  return trend.map((t) => ({
+    label: t.day,
+    aiH: Math.round((t.auto / max) * 120),
+    humanH: Math.round((t.handedOff / max) * 120),
+  }));
+});
+
+const langDonut = computed(() => {
+  const m = mix.value;
+  const circ = 314;
+  const yueLen = Math.round((m.yue / 100) * circ);
+  const enLen = Math.round((m.en / 100) * circ);
+  const zhLen = Math.max(circ - yueLen - enLen, 0);
+  return { yueLen, enLen, zhLen, enOff: -yueLen, zhOff: -(yueLen + enLen) };
+});
+
+const funnel = computed(() => {
+  const calls = kpi.value.callsToday;
+  const answered = Math.round((calls * kpi.value.answeredRate) / 100);
+  const intent = Math.round(answered * 0.925);
+  const appt = extra.value.appt;
+  const conv = extra.value.conv;
+  return {
+    calls,
+    answered,
+    intent,
+    appt,
+    conv,
+    answeredPct: calls ? Math.round((answered / calls) * 100) : 0,
+    intentPct: calls ? Math.round((intent / calls) * 100) : 0,
+  };
+});
+
+const peakItems = computed(() => {
+  if (adminRange.value === "today") {
+    return [
+      { time: "15:00-17:00", width: 95, count: "125 通", status: "warn", statusText: "饱和" },
+      { time: "09:00-11:00", width: 75, count: "93 通", status: "ok", statusText: "正常" },
+      { time: "13:00-15:00", width: 68, count: "85 通", status: "ok", statusText: "正常" },
+      { time: "19:00-21:00", width: 62, count: "77 通", status: "ok", statusText: "正常" },
+    ];
+  }
+  if (adminRange.value === "7d") {
+    return [
+      { time: "周六", width: 95, count: "395 通", status: "warn", statusText: "饱和" },
+      { time: "周五", width: 78, count: "312 通", status: "ok", statusText: "正常" },
+      { time: "周三", width: 71, count: "265 通", status: "ok", statusText: "正常" },
+      { time: "周日", width: 58, count: "248 通", status: "ok", statusText: "正常" },
+    ];
+  }
+  return [
+    { time: "第4周", width: 92, count: "2142 通", status: "warn", statusText: "饱和" },
+    { time: "第3周", width: 81, count: "1988 通", status: "ok", statusText: "正常" },
+    { time: "第2周", width: 74, count: "1756 通", status: "ok", statusText: "正常" },
+    { time: "第1周", width: 65, count: "1234 通", status: "ok", statusText: "正常" },
+  ];
+});
+
+const recentCallsDisplay = computed(() =>
+  adminSnapshot.value.recentCalls.slice(0, 5).map((c) => {
+    const p = patients.find((x) => x.id === c.patientId);
+    return {
+      id: c.id,
+      time: c.timeAgo,
+      phone: `138****${p?.phoneLast4 ?? "0000"}`,
+      langText: c.lang === "English" ? "EN" : c.lang === "粤语" ? "粤语" : "普",
+      lang: c.lang === "English" ? "en" : c.lang === "粤语" ? "yue" : "zh",
+      reason: c.topic,
+      handler: c.handler,
+      handlerText: c.handler === "ai" ? "AI" : "人工",
+      result: c.result,
+      resultText: c.result === "success" ? "成功" : "失败",
+      duration: fmtDuration(c.durationSec),
+      rating: c.result === "success" ? "5★" : "2★",
+    };
+  }),
+);
+
+function fmtNum(n: number): string {
+  return n.toLocaleString("en-US");
+}
+
+function fmtMoney(n: number): string {
+  return `¥${fmtNum(n)}`;
+}
+
+function fmtDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${m}m${String(s).padStart(2, "0")}s`;
+}
+
 const reasons = [
   { name: '预约', pct: '41%' },
   { name: '改约', pct: '22%' },
@@ -421,14 +552,6 @@ const doctors = [
   { name: '李医生', appt: 28, complete: '96%', handoff: 7.1 },
   { name: '王医生', appt: 26, complete: '89%', handoff: 11.5 },
   { name: '陈医生', appt: 24, complete: '95%', handoff: 8.3 }
-];
-
-const recentCalls = [
-  { id: 1, time: '14:28', phone: '138****8821', lang: 'yue', langText: '粤语', reason: '预约', handler: 'ai', handlerText: 'AI', result: 'success', resultText: '成功', duration: '1m23s', rating: '5★' },
-  { id: 2, time: '14:17', phone: '139****5678', lang: 'en', langText: 'EN', reason: '查询', handler: 'ai', handlerText: 'AI', result: 'success', resultText: '成功', duration: '0m58s', rating: '5★' },
-  { id: 3, time: '13:56', phone: '136****9012', lang: 'zh', langText: '普', reason: '改约', handler: 'human', handlerText: '人工', result: 'success', resultText: '成功', duration: '2m17s', rating: '4★' },
-  { id: 4, time: '13:32', phone: '158****3456', lang: 'yue', langText: '粤语', reason: '取消', handler: 'ai', handlerText: 'AI', result: 'success', resultText: '成功', duration: '1m05s', rating: '5★' },
-  { id: 5, time: '12:45', phone: '137****7890', lang: 'en', langText: 'EN', reason: '其他', handler: 'human', handlerText: '人工', result: 'failed', resultText: '失败', duration: '0m36s', rating: '2★' }
 ];
 
 function getHourlyAI(hour: number): number {
@@ -459,7 +582,41 @@ function getHourlyHuman(hour: number): number {
 }
 
 .page-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
   margin-bottom: 20px;
+}
+
+.time-tabs {
+  display: flex;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.time-tabs button {
+  padding: 8px 14px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+  font-size: 13px;
+  font-weight: 500;
+  color: #64748b;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.time-tabs button.active {
+  background: #0d9488;
+  border-color: #0d9488;
+  color: #fff;
+  box-shadow: 0 2px 6px rgba(13, 148, 136, 0.25);
+}
+
+.bars-week .bar-col {
+  flex: 1;
+  min-width: 0;
 }
 
 .page-header h1 {
