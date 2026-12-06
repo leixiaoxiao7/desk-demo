@@ -21,8 +21,13 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
 const RECONNECT_BACKOFF = 1.5;
 
+export const SESSION_ID_PREFIX = "voice_desk_session_id";
+
+/** @deprecated Use per-patient keys via WSClient.storageKey() */
+export const SESSION_ID_KEY = SESSION_ID_PREFIX;
+
 /** Read a query param from before the hash, or inside it (`#/patient?sid=demo001`). */
-function readUrlParam(name: string): string | null {
+export function readUrlParam(name: string): string | null {
   const fromSearch = new URLSearchParams(location.search).get(name);
   if (fromSearch) return fromSearch;
   const raw = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
@@ -31,26 +36,12 @@ function readUrlParam(name: string): string | null {
   return new URLSearchParams(raw.slice(q + 1)).get(name);
 }
 
+export function storageKeyForPatient(patientId: string | null): string {
+  return `${SESSION_ID_PREFIX}:${patientId ?? "anon"}`;
+}
+
 function readUrlSessionId(): string | null {
   return readUrlParam("sid");
-}
-
-export const SESSION_ID_KEY = "voice_desk_session_id";
-
-/**
- * Forget the resumable session id so the next hello starts a fresh session.
- * Both copies must go: the localStorage mirror would otherwise be picked up
- * by sendHello and the server would resume the call we just ended.
- */
-export function clearStoredSessionId(): void {
-  sessionStorage.removeItem(SESSION_ID_KEY);
-  localStorage.removeItem(SESSION_ID_KEY);
-}
-
-/** Mirror session id into both storages so all tabs share the current call pointer. */
-export function rememberSessionId(sid: string): void {
-  sessionStorage.setItem(SESSION_ID_KEY, sid);
-  localStorage.setItem(SESSION_ID_KEY, sid);
 }
 
 /** Drop `sid` from the URL so buildUrl/sendHello cannot re-attach to a stale session. */
@@ -80,6 +71,15 @@ export function stripUrlSessionId(): void {
   history.replaceState(null, "", `${location.pathname}${location.search}${newHash}`);
 }
 
+export type ClientRole = "participant" | "monitor";
+
+export interface WSClientOptions {
+  sessionId?: string | null;
+  patientId?: string | null;
+  role?: ClientRole;
+  persist?: boolean;
+}
+
 export class WSClient {
   private ws: WebSocket | null = null;
   private reconnectAttempt = 0;
@@ -88,23 +88,82 @@ export class WSClient {
   private jsonListeners = new Set<JsonCallback>();
   private binaryListeners = new Set<BinaryCallback>();
   private connected = false;
-  private patientId: string | null = null;
+  private opts: WSClientOptions = { role: "participant", persist: true };
+  private lastLangMode = "auto";
 
-  /**
-   * Build the socket URL. `sid` shares one session across clients; `patient`
-   * tells the server which signed-in patient's profile and memories to load.
-   */
+  constructor(options: WSClientOptions = {}) {
+    this.configure(options);
+  }
+
+  configure(options: WSClientOptions): void {
+    this.opts = {
+      role: options.role ?? this.opts.role ?? "participant",
+      persist: options.persist ?? this.opts.persist ?? true,
+      patientId: options.patientId !== undefined ? options.patientId : this.opts.patientId,
+      sessionId: options.sessionId !== undefined ? options.sessionId : this.opts.sessionId,
+    };
+  }
+
+  storageKey(): string {
+    return storageKeyForPatient(this.opts.patientId ?? null);
+  }
+
+  getRole(): ClientRole {
+    return this.opts.role ?? "participant";
+  }
+
+  getPatientId(): string | null {
+    return this.opts.patientId ?? null;
+  }
+
+  isConfiguredFor(expected: {
+    role?: ClientRole;
+    patientId?: string | null;
+  }): boolean {
+    const role = expected.role ?? "participant";
+    if (this.getRole() !== role) return false;
+    if (expected.patientId !== undefined && this.getPatientId() !== expected.patientId) {
+      return false;
+    }
+    return true;
+  }
+
+  clearStoredSession(): void {
+    const key = this.storageKey();
+    sessionStorage.removeItem(key);
+    localStorage.removeItem(key);
+  }
+
+  rememberSession(sid: string): void {
+    if (this.getRole() === "monitor" || this.opts.persist === false) return;
+    const key = this.storageKey();
+    sessionStorage.setItem(key, sid);
+    localStorage.setItem(key, sid);
+  }
+
   private buildUrl(): string {
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const params = new URLSearchParams();
+
+    if (this.getRole() === "monitor") {
+      const sid = this.opts.sessionId;
+      if (sid) params.set("sid", sid);
+      params.set("role", "monitor");
+      const query = params.toString();
+      return `${protocol}//${location.host}/ws${query ? `?${query}` : ""}`;
+    }
 
     const urlSessionId = readUrlSessionId();
     if (urlSessionId) {
       params.set("sid", urlSessionId);
       console.log("[WSClient] Using session from URL:", urlSessionId);
+    } else if (this.opts.sessionId) {
+      params.set("sid", this.opts.sessionId);
     }
 
-    const patientId = this.patientId ?? readUrlParam("patient");
+    const patientId =
+      this.opts.patientId ??
+      (this.getRole() === "participant" ? readUrlParam("patient") : null);
     if (patientId) {
       params.set("patient", patientId);
     }
@@ -113,21 +172,20 @@ export class WSClient {
     return `${protocol}//${location.host}/ws${query ? `?${query}` : ""}`;
   }
 
-  /**
-   * Connect to the server and send hello as the first message.
-   * @param langMode Language mode: "auto" | "yue" | "en" | "zh"
-   * @param patientId Signed-in patient id, for clients that know the caller
-   */
   connect(langMode: string = "auto", patientId: string | null = null): void {
-    if (this.ws && (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)) {
-      return; // Already connected or connecting
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN)
+    ) {
+      return;
     }
 
-    if (patientId) {
-      this.patientId = patientId;
+    this.lastLangMode = langMode;
+    if (patientId !== null && this.getRole() === "participant") {
+      this.opts.patientId = patientId;
     }
 
-    this.shouldReconnect = true;
+    this.shouldReconnect = this.getRole() === "participant";
     this.ws = new WebSocket(this.buildUrl());
     this.ws.binaryType = "arraybuffer";
 
@@ -150,18 +208,19 @@ export class WSClient {
       console.error("[WSClient] Error:", err);
     };
 
-    this.ws.onclose = () => {
-      console.log("[WSClient] Closed");
+    this.ws.onclose = (ev) => {
+      console.log("[WSClient] Closed", ev.code);
       this.connected = false;
+      if (ev.code === 4404) {
+        this.shouldReconnect = false;
+        return;
+      }
       if (this.shouldReconnect) {
-        this.scheduleReconnect(langMode);
+        this.scheduleReconnect();
       }
     };
   }
 
-  /**
-   * Disconnect from the server and stop auto-reconnect.
-   */
   disconnect(): void {
     this.shouldReconnect = false;
     if (this.reconnectTimer !== null) {
@@ -175,33 +234,20 @@ export class WSClient {
     this.connected = false;
   }
 
-  /**
-   * Check if currently connected.
-   */
   isConnected(): boolean {
     return this.connected && this.ws?.readyState === WebSocket.OPEN;
   }
 
-  /**
-   * Subscribe to JSON events from the server.
-   */
   onJson(callback: JsonCallback): () => void {
     this.jsonListeners.add(callback);
     return () => this.jsonListeners.delete(callback);
   }
 
-  /**
-   * Subscribe to binary frames from the server.
-   */
   onBinary(callback: BinaryCallback): () => void {
     this.binaryListeners.add(callback);
     return () => this.binaryListeners.delete(callback);
   }
 
-  /**
-   * Send a JSON envelope to the server.
-   * Automatically sets id, ts, and turn_no (null for client events except barge_in/playback_done).
-   */
   send(type: string, payload: Record<string, any>, turnNo: number | null = null): void {
     if (!this.isConnected()) {
       console.warn("[WSClient] Not connected, cannot send:", type);
@@ -219,13 +265,6 @@ export class WSClient {
     this.ws!.send(JSON.stringify(envelope));
   }
 
-  /**
-   * Send binary audio frame (for T19, not used in T17 but reserved).
-   * @param turnNo Current turn number
-   * @param seq Frame sequence number
-   * @param payload Audio data (PCM16)
-   * @param isLast Whether this is the last chunk
-   */
   sendBinary(turnNo: number, seq: number, payload: ArrayBuffer, isLast: boolean): void {
     if (!this.isConnected()) {
       console.warn("[WSClient] Not connected, cannot send binary");
@@ -241,19 +280,7 @@ export class WSClient {
     this.ws!.send(frame.buffer);
   }
 
-  // ==================== Private methods ====================
-
-  /**
-   * Send hello as the first message after connection.
-   * Includes session_id from URL parameter (priority) or localStorage for session resume.
-   */
   private sendHello(langMode: string): void {
-    // Priority: URL parameter > localStorage (shared across tabs) > sessionStorage
-    const urlSessionId = readUrlSessionId();
-    const storedSessionId =
-      localStorage.getItem(SESSION_ID_KEY) || sessionStorage.getItem(SESSION_ID_KEY);
-    const sessionId = urlSessionId || storedSessionId;
-
     const payload: Record<string, any> = {
       lang_mode: langMode,
       client: {
@@ -261,6 +288,21 @@ export class WSClient {
         sample_rate: 16000,
       },
     };
+
+    if (this.getRole() === "monitor") {
+      const sessionId = this.opts.sessionId;
+      if (sessionId) {
+        payload.session_id = sessionId;
+      }
+      this.send("hello", payload);
+      return;
+    }
+
+    const urlSessionId = readUrlSessionId();
+    const key = this.storageKey();
+    const storedSessionId =
+      localStorage.getItem(key) || sessionStorage.getItem(key);
+    const sessionId = urlSessionId || this.opts.sessionId || storedSessionId;
 
     if (sessionId) {
       payload.session_id = sessionId;
@@ -273,15 +315,11 @@ export class WSClient {
     try {
       const envelope: Envelope = JSON.parse(data);
 
-      // Save session_id from hello_ack
       if (envelope.type === "hello_ack" && envelope.payload.session_id) {
         const sid = envelope.payload.session_id as string;
-        sessionStorage.setItem(SESSION_ID_KEY, sid);
-        // Same-origin tabs do not share sessionStorage; mirror for patient/reception sync.
-        localStorage.setItem(SESSION_ID_KEY, sid);
+        this.rememberSession(sid);
       }
 
-      // Dispatch to all listeners
       this.jsonListeners.forEach((cb) => {
         try {
           cb(envelope);
@@ -320,22 +358,24 @@ export class WSClient {
     }
   }
 
-  private scheduleReconnect(langMode: string): void {
+  private scheduleReconnect(): void {
     if (this.reconnectTimer !== null) {
-      return; // Already scheduled
+      return;
     }
 
     const delay = Math.min(
       RECONNECT_BASE_MS * Math.pow(RECONNECT_BACKOFF, this.reconnectAttempt),
-      RECONNECT_MAX_MS
+      RECONNECT_MAX_MS,
     );
 
     this.reconnectAttempt++;
-    console.log(`[WSClient] Reconnecting in ${Math.round(delay)}ms (attempt ${this.reconnectAttempt})`);
+    console.log(
+      `[WSClient] Reconnecting in ${Math.round(delay)}ms (attempt ${this.reconnectAttempt})`,
+    );
 
     this.reconnectTimer = window.setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect(langMode, this.patientId);
+      this.connect(this.lastLangMode, this.opts.patientId ?? null);
     }, delay);
   }
 }

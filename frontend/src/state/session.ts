@@ -3,13 +3,12 @@
  * Dispatches all SERVER_EVENTS from the WebSocket client.
  */
 
-import { reactive, ref } from "vue";
+import { markRaw, reactive, ref } from "vue";
 import {
   WSClient,
-  clearStoredSessionId,
-  rememberSessionId,
+  type WSClientOptions,
   stripUrlSessionId,
-  SESSION_ID_KEY,
+  SESSION_ID_PREFIX,
 } from "../ws/client";
 import type {
   Envelope,
@@ -89,7 +88,7 @@ export interface SessionState {
   ended: SessionEndInfo | null;
 }
 
-const initialState = (): SessionState => ({
+export const createEmptySessionState = (): SessionState => ({
   connected: false,
   helloAck: {
     sessionId: null,
@@ -119,7 +118,29 @@ const initialState = (): SessionState => ({
   ended: null,
 });
 
+const initialState = createEmptySessionState;
+
 const state = reactive<SessionState>(initialState());
+
+export interface SessionHandle {
+  state: SessionState;
+  client: WSClient;
+}
+
+export function createSessionHandle(opts: WSClientOptions): SessionHandle {
+  const client = markRaw(new WSClient(opts));
+  const sessionState = reactive<SessionState>(initialState());
+  client.onJson((envelope: Envelope) => {
+    if (!SERVER_EVENTS.has(envelope.type)) {
+      console.warn("[Session] Unknown server event:", envelope.type);
+      return;
+    }
+    applyServerEvent(sessionState, envelope);
+  });
+  return { state: sessionState, client };
+}
+
+export const focusedForeignSessionId = ref<string | null>(null);
 
 export const lastEndedNotice = ref<SessionEndInfo | null>(null);
 
@@ -139,15 +160,36 @@ wsClient.onJson((envelope: Envelope) => {
   dispatchServerEvent(envelope);
 });
 
-/**
- * Dispatch server events to update the state (§12.2 and §13.3).
- */
 function dispatchServerEvent(envelope: Envelope): void {
+  applyServerEvent(state, envelope);
+  if (
+    envelope.type === "session_ended" &&
+    envelope.payload.session_id === state.helloAck.sessionId
+  ) {
+    const endedBy =
+      (envelope.payload.ended_by as SessionEndInfo["endedBy"]) || "unknown";
+    const endedAt = envelope.payload.ended_at as string;
+    if (endingLocally) {
+      finishLocalEnd(endedBy, endedAt);
+    } else {
+      wsClient.disconnect();
+      state.connected = false;
+      if (pendingFollowSid) {
+        followSession(pendingFollowSid);
+      }
+    }
+  }
+}
+
+/**
+ * Apply server events to a session state object (§12.2 and §13.3).
+ */
+export function applyServerEvent(target: SessionState, envelope: Envelope): void {
   const { type, payload, turn_no } = envelope;
 
   switch (type) {
     case "hello_ack":
-      state.helloAck = {
+      target.helloAck = {
         sessionId: payload.session_id,
         restored: payload.restored,
         serverVersion: payload.server_version,
@@ -155,25 +197,24 @@ function dispatchServerEvent(envelope: Envelope): void {
         langgraph: payload.langgraph || false,
         capabilities: payload.capabilities || {},
       };
-      state.connected = true;
+      target.connected = true;
       break;
 
     case "state":
-      state.phase = payload.phase;
-      state.langMode = payload.lang_mode;
-      state.replyLang = payload.reply_lang;
-      state.patient = payload.patient;
-      state.pending = payload.pending;
+      target.phase = payload.phase;
+      target.langMode = payload.lang_mode;
+      target.replyLang = payload.reply_lang;
+      target.patient = payload.patient;
+      target.pending = payload.pending;
       break;
 
     case "transcript_partial":
-      state.currentTurn.transcriptPartial = payload.text;
+      target.currentTurn.transcriptPartial = payload.text;
       break;
 
     case "transcript_final":
-      // A silent clip transcribes to nothing; an empty bubble is noise.
       if (payload.text?.trim()) {
-        state.conversation.push({
+        target.conversation.push({
           role: "user",
           text: payload.text,
           lang: payload.lang,
@@ -181,16 +222,16 @@ function dispatchServerEvent(envelope: Envelope): void {
       }
       if (
         lastEndedNotice.value &&
-        lastEndedNotice.value.sessionId !== state.helloAck.sessionId
+        lastEndedNotice.value.sessionId !== target.helloAck.sessionId
       ) {
         lastEndedNotice.value = null;
       }
-      state.currentTurn.transcriptPartial = "";
-      state.currentTurn.turnNo = turn_no;
+      target.currentTurn.transcriptPartial = "";
+      target.currentTurn.turnNo = turn_no;
       break;
 
     case "session_ended": {
-      if (payload.session_id !== state.helloAck.sessionId) break;
+      if (payload.session_id !== target.helloAck.sessionId) break;
       const endedBy =
         (payload.ended_by as SessionEndInfo["endedBy"]) || "unknown";
       const endedAt = payload.ended_at as string;
@@ -198,24 +239,15 @@ function dispatchServerEvent(envelope: Envelope): void {
         sessionId: payload.session_id,
         endedBy,
         endedAt,
-        messageCount: state.conversation.length,
+        messageCount: target.conversation.length,
       };
-      state.ended = info;
+      target.ended = info;
       lastEndedNotice.value = info;
-      if (endingLocally) {
-        finishLocalEnd(endedBy, endedAt);
-      } else {
-        wsClient.disconnect();
-        state.connected = false;
-        if (pendingFollowSid) {
-          followSession(pendingFollowSid);
-        }
-      }
       break;
     }
 
     case "route_selected":
-      state.currentTurn.routeSelected = {
+      target.currentTurn.routeSelected = {
         skill: payload.skill,
         method: payload.method,
         score: payload.score,
@@ -227,7 +259,7 @@ function dispatchServerEvent(envelope: Envelope): void {
       // every turn, so match on (turn_no, index) — matching index alone
       // overwrote the previous turn's bubble instead of appending.
       const senderType = (payload.sender_type as "ai" | "human") || "ai";
-      const provisionalIdx = state.conversation.findIndex(
+      const provisionalIdx = target.conversation.findIndex(
         (m) =>
           m.role === "assistant" &&
           m.senderType === "human" &&
@@ -235,7 +267,7 @@ function dispatchServerEvent(envelope: Envelope): void {
           m.text === payload.display_text
       );
       if (provisionalIdx >= 0) {
-        const row = state.conversation[provisionalIdx];
+        const row = target.conversation[provisionalIdx];
         row.text = payload.display_text;
         row.lang = payload.lang;
         row.sourceLabels = payload.source_labels;
@@ -244,7 +276,7 @@ function dispatchServerEvent(envelope: Envelope): void {
         row.senderType = senderType;
         break;
       }
-      const existingMsg = state.conversation.find(
+      const existingMsg = target.conversation.find(
         (m) =>
           m.role === "assistant" &&
           m.index === payload.index &&
@@ -255,7 +287,7 @@ function dispatchServerEvent(envelope: Envelope): void {
         existingMsg.sourceLabels = payload.source_labels;
         existingMsg.senderType = senderType;
       } else {
-        state.conversation.push({
+        target.conversation.push({
           role: "assistant",
           text: payload.display_text,
           lang: payload.lang,
@@ -269,14 +301,14 @@ function dispatchServerEvent(envelope: Envelope): void {
     }
 
     case "sources":
-      state.sources = payload.items;
+      target.sources = payload.items;
       break;
 
     case "tool_started":
       // Record tool call start
-      const existingCall = state.currentTurn.toolCalls.find((c) => c.callId === payload.call_id);
+      const existingCall = target.currentTurn.toolCalls.find((c) => c.callId === payload.call_id);
       if (!existingCall) {
-        state.currentTurn.toolCalls.push({
+        target.currentTurn.toolCalls.push({
           callId: payload.call_id,
           name: payload.name,
           ok: false,
@@ -288,7 +320,7 @@ function dispatchServerEvent(envelope: Envelope): void {
 
     case "tool_finished":
       // Update tool call result
-      const call = state.currentTurn.toolCalls.find((c) => c.callId === payload.call_id);
+      const call = target.currentTurn.toolCalls.find((c) => c.callId === payload.call_id);
       if (call) {
         call.ok = payload.ok;
         call.errorCode = payload.error_code;
@@ -297,54 +329,50 @@ function dispatchServerEvent(envelope: Envelope): void {
       break;
 
     case "action_proposed":
-      state.pending = payload.action;
+      target.pending = payload.action;
       break;
 
     case "action_updated":
-      state.pending = payload.action;
+      target.pending = payload.action;
       break;
 
     case "action_result":
-      // The action_result event provides the final view after execution
-      state.pending = payload.view;
+      target.pending = payload.view;
       break;
 
     case "patient_identified":
-      state.patient = payload.profile;
+      target.patient = payload.profile;
       break;
 
     case "memory_updated":
-      state.memory = payload.items;
+      target.memory = payload.items;
       if (payload.profile) {
-        state.patient = payload.profile;
+        target.patient = payload.profile;
       }
       break;
 
     case "handoff_created":
-      state.handoff = {
+      target.handoff = {
         handoffId: payload.handoff_id,
         reason: payload.reason,
       };
       break;
 
     case "turn_cancelled":
-      // Reset current turn state
-      state.currentTurn.transcriptPartial = "";
-      state.currentTurn.routeSelected = null;
-      state.currentTurn.toolCalls = [];
+      target.currentTurn.transcriptPartial = "";
+      target.currentTurn.routeSelected = null;
+      target.currentTurn.toolCalls = [];
       break;
 
     case "turn_summary":
-      state.traces.push(payload.summary);
-      // Reset current turn state after summary
-      state.currentTurn.turnNo = null;
-      state.currentTurn.routeSelected = null;
-      state.currentTurn.toolCalls = [];
+      target.traces.push(payload.summary);
+      target.currentTurn.turnNo = null;
+      target.currentTurn.routeSelected = null;
+      target.currentTurn.toolCalls = [];
       break;
 
     case "conversation_snapshot":
-      // Restore conversation history (on session resume)
-      state.conversation = payload.messages.map((msg: any) => ({
+      target.conversation = payload.messages.map((msg: any) => ({
         role: msg.role,
         text: msg.text,
         lang: msg.lang,
@@ -356,7 +384,7 @@ function dispatchServerEvent(envelope: Envelope): void {
       break;
 
     case "error":
-      state.lastError = {
+      target.lastError = {
         code: payload.code,
         message: payload.message,
         retryable: payload.retryable,
@@ -384,7 +412,53 @@ export function connectSession(
   langMode: LangMode = "auto",
   patientId: string | null = null,
 ): void {
+  const roleMismatch = focusedForeignSessionId.value !== null;
+  const configMismatch = !wsClient.isConfiguredFor({ role: "participant", patientId });
+
+  if (roleMismatch || configMismatch) {
+    focusedForeignSessionId.value = null;
+    wsClient.disconnect();
+    Object.assign(state, initialState());
+    wsClient.configure({
+      role: "participant",
+      patientId,
+      sessionId: null,
+      persist: true,
+    });
+  }
+
   state.langMode = langMode;
+  wsClient.connect(langMode, patientId);
+}
+
+export function focusSession(sid: string): void {
+  const langMode = state.langMode;
+  focusedForeignSessionId.value = sid;
+  wsClient.disconnect();
+  Object.assign(state, initialState());
+  state.langMode = langMode;
+  wsClient.configure({
+    role: "monitor",
+    sessionId: sid,
+    patientId: null,
+    persist: false,
+  });
+  wsClient.connect(langMode);
+}
+
+export function focusOwnSession(): void {
+  const langMode = state.langMode;
+  const patientId = wsClient.getPatientId();
+  focusedForeignSessionId.value = null;
+  wsClient.disconnect();
+  Object.assign(state, initialState());
+  state.langMode = langMode;
+  wsClient.configure({
+    role: "participant",
+    patientId,
+    sessionId: null,
+    persist: true,
+  });
   wsClient.connect(langMode, patientId);
 }
 
@@ -416,7 +490,8 @@ export const archivedCalls = ref<ArchivedCall[]>(loadArchive());
 
 window.addEventListener("storage", (e) => {
   if (e.key === ARCHIVE_KEY) archivedCalls.value = loadArchive();
-  if (e.key === SESSION_ID_KEY && e.newValue) {
+  if (e.key?.startsWith(`${SESSION_ID_PREFIX}:`) && e.newValue) {
+    if (e.key !== wsClient.storageKey()) return;
     if (state.ended || !state.helloAck.sessionId) followSession(e.newValue);
     else pendingFollowSid = e.newValue;
   }
@@ -454,7 +529,7 @@ function finishLocalEnd(
   }
   endingLocally = false;
   archiveCurrentCall(endedBy === "unknown" ? undefined : endedBy);
-  clearStoredSessionId();
+  wsClient.clearStoredSession();
   stripUrlSessionId();
   wsClient.disconnect();
   const langMode = state.langMode;
@@ -466,7 +541,7 @@ function finishLocalEnd(
 function followSession(sid: string): void {
   if (sid === state.helloAck.sessionId) return;
   wsClient.disconnect();
-  rememberSessionId(sid);
+  wsClient.rememberSession(sid);
   stripUrlSessionId();
   const langMode = state.langMode;
   Object.assign(state, initialState());
@@ -497,12 +572,11 @@ export function sendText(text: string): void {
  * No optimistic push: the backend bypasses AI, emits assistant_sentence
  * with sender_type="human" (rendered on the agent side), and synthesizes TTS.
  */
-export function sendHumanMessage(text: string): void {
+export function sendHumanMessageTo(h: SessionHandle, text: string): void {
   const trimmed = text.trim();
   if (!trimmed) return;
 
-  // Optimistic left-side bubble; server echo replaces the provisional row.
-  state.conversation.push({
+  h.state.conversation.push({
     role: "assistant",
     text: trimmed,
     senderType: "human",
@@ -510,7 +584,11 @@ export function sendHumanMessage(text: string): void {
     index: Date.now(),
   });
 
-  wsClient.send("text_input", { text: trimmed });
+  h.client.send("text_input", { text: trimmed });
+}
+
+export function sendHumanMessage(text: string): void {
+  sendHumanMessageTo({ state, client: wsClient }, text);
 }
 
 /**
@@ -531,29 +609,34 @@ export function bargeIn(turnNo: number): void {
 /**
  * Confirm pending action.
  */
-export function confirmAction(): void {
-  if (!state.pending) {
+export function confirmActionOn(h: SessionHandle): void {
+  if (!h.state.pending) {
     console.warn("[Session] No pending action to confirm");
     return;
   }
-  wsClient.send("action_confirm", {
-    action_id: state.pending.action_id,
-    version: state.pending.version,
-    payload_hash: state.pending.payload_hash,
+  h.client.send("action_confirm", {
+    action_id: h.state.pending.action_id,
+    version: h.state.pending.version,
+    payload_hash: h.state.pending.payload_hash,
   });
 }
 
-/**
- * Cancel pending action.
- */
-export function cancelAction(): void {
-  if (!state.pending) {
+export function confirmAction(): void {
+  confirmActionOn({ state, client: wsClient });
+}
+
+export function cancelActionOn(h: SessionHandle): void {
+  if (!h.state.pending) {
     console.warn("[Session] No pending action to cancel");
     return;
   }
-  wsClient.send("action_cancel", {
-    action_id: state.pending.action_id,
+  h.client.send("action_cancel", {
+    action_id: h.state.pending.action_id,
   });
+}
+
+export function cancelAction(): void {
+  cancelActionOn({ state, client: wsClient });
 }
 
 /**
@@ -601,8 +684,24 @@ export function ping(): void {
 /**
  * Set human takeover mode.
  */
+export function setHumanTakeoverOn(h: SessionHandle, enabled: boolean): void {
+  h.client.send("human_takeover", { enabled });
+}
+
 export function setHumanTakeover(enabled: boolean): void {
-  wsClient.send("human_takeover", { enabled });
+  setHumanTakeoverOn({ state, client: wsClient }, enabled);
+}
+
+export function resetCall(): void {
+  archiveCurrentCall();
+  wsClient.clearStoredSession();
+  stripUrlSessionId();
+  wsClient.disconnect();
+  const langMode = state.langMode;
+  const patientId = wsClient.getPatientId();
+  Object.assign(state, initialState());
+  state.langMode = langMode;
+  setTimeout(() => connectSession(langMode, patientId), 100);
 }
 
 /**

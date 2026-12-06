@@ -106,12 +106,30 @@ export interface ActionView {
 }
 
 export interface ProfileView {
+  patient_id: string | null;
   preferred_call: string | null;
   name: string | null;
   name_en: string | null;
   family: Array<{ relation: string; name: string }>;
   consent_memory: boolean;
   lang_pref: string | null;
+}
+
+export interface LiveSessionSummary {
+  session_id: string;
+  status: "active" | "detached";
+  patient_id: string | null;
+  patient_name: string | null;
+  preferred_call: string | null;
+  phone_last4: string | null;
+  lang_mode: LangMode;
+  human_takeover: boolean;
+  busy: boolean;
+  has_pending: boolean;
+  participants: number;
+  monitors: number;
+  started_at_ms: number;
+  last_activity_ms: number;
 }
 
 export interface MemoryView {
