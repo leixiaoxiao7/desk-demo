@@ -110,25 +110,21 @@
 | (a) | `ProfileView` 新增可选字段 `patient_id` | 后端 `protocol/views.py` + 前端 `protocol.ts` 同步；默认 `None`，向后兼容 |
 | (b) | 新增 WS 查询参数 `/ws?role=monitor` | 监看态连接；目标会话不在线时服务端以 **4404** 关闭 socket |
 | (c) | 新增 HTTP 端点 `GET /api/staff/live-sessions` | 返回内存中在线/可恢复会话的摘要 |
-| (d) | 监看 socket 不接收二进制音频帧 | `Outbox` 对 monitor 跳过 `bytes` 消息。**⚠️ 2026-12-06 修订**：见下方「事后修订」 |
+| (d) | 监看 socket 不接收二进制音频帧 | `Outbox` 对 monitor 跳过 `bytes` 消息 |
 
 **行为变更（同样需要确认）**：
 
 | 代号 | 变更 | 影响 |
 |---|---|---|
-| (e) | **前台不再播放 TTS 音频** | 消除双重播放；前台仍可看到「正在播放」状态。**⚠️ 2026-12-06 修订**：见下方「事后修订」 |
+| (e) | **前台不再播放 TTS 音频** | 消除双重播放；前台仍可看到「正在播放」状态 |
 | (f) | **升级后旧标签页会新开一次会话** | session 存储键改为按患者隔离，旧键不再被读取，仅发生一次 |
 | (g) | **【语音通话】默认只连自己的会话**，不再自动跟随患者端 | 需点击患者 chip 才查看该患者会话；「我的通话」可切回 |
 
 **产品行为（与上表 (e)–(g) 对应，已记入 TECH_PLAN §1.4）：**
 
-- **P2-D1**：前台（Receptionist）监看多个会话时不初始化/播放 TTS，仅同步 JSON 状态与转写。（**已由 2026-12-06 修订作废**，见下）
+- **P2-D1**：前台（Receptionist）监看多个会话时不初始化/播放 TTS，仅同步 JSON 状态与转写。
 
-**事后修订（2026-12-06，用户批准）**：撤销 (d)/(e) 中「monitor 不收音频 / 前台不播 TTS」两条 ——
-1. `Outbox` 不再对 monitor 过滤二进制 TTS 帧；
-2. 前台 `ReceptionistView` 重新初始化 `audioPlayer`，并对**当前选中**的会话播放声音（`audioPlayer.bindClient` 按选中项重绑）；
-3. 副作用（用户已接受）：患者端与前台在同一浏览器同时打开选中会话时会听到双声；`DeskView` 只读查看他人会话时也会播放该会话音频；
-4. 测试同步：`test_monitor_receives_json_and_tts_audio`（monitor 收到音频）、`test_human_takeover_reaches_only_target_participant`（staff 收到人工消息音频）。
+**修订记录（2026-12-06）**：当日曾按用户要求短暂撤销 (d)/(e)（monitor 收音频、前台播放选中会话），试运行出现同机双声问题，**同日已全部回滚**——(d)/(e)/P2-D1 维持原文：只有患者端播放 TTS，前台与监看端静音。测试 `test_monitor_receives_json_not_binary_before_turn_summary` 恢复断言「monitor 不收二进制帧」。
 - **P2-D2**：浏览器 `session_id` 存储键按 `patient` 隔离；升级后旧全局键不再读取（一次性新会话）。
 - **P2-D3**：Desk 默认 participant 连接本控制台会话；查看其他患者须经 chip 切换为 `role=monitor`。
 
@@ -545,7 +541,7 @@ backend/scripts/accept_plan2_phase5.sh
 |---|---|
 | 1 双患者 live 列表与编号 | `test_two_patients_get_distinct_sessions_and_live_list` |
 | 2 消息不串线 | `test_messages_do_not_cross_sessions` |
-| 3 接管只到该患者；前台可听到该会话音频 | `test_human_takeover_reaches_only_target_participant` + `test_monitor_receives_json_and_tts_audio`（2026-12-06 修订后：前台对选中会话播放 TTS） |
+| 3 接管只到该患者；前台不发声（R6） | `test_human_takeover_reaches_only_target_participant` + `test_monitor_receives_json_not_binary_before_turn_summary`；前台不播 TTS 为 Phase 4 已移除 `audioPlayer` |
 | 4 Desk chip / 只读 | 需浏览器点选（脚本末尾打印 URL） |
 | 5 关标签离线 | `test_participant_leave_shows_detached_while_monitor_stays` + 前台 2s 轮询 |
 | 6 刷新同 session | `test_patient_refresh_restores_same_session` |

@@ -335,7 +335,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, reactive, watch, onMounted, onUnmounted } from "vue";
+import { ref, computed, reactive, onMounted, onUnmounted } from "vue";
 import {
   createEmptySessionState,
   sendHumanMessageTo,
@@ -345,7 +345,6 @@ import {
   endSession,
   type SessionHandle,
 } from "../state/session";
-import audioPlayer from "../audio/player";
 import PatientTag from "../components/PatientTag.vue";
 import DemoBadge from "../components/DemoBadge.vue";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
@@ -500,37 +499,15 @@ function cancelPending(): void {
 
 onMounted(() => {
   startLiveSessions();
-  // 2026-12-06: restored by user decision (plan2 amendment) — the
-  // reception tab plays the selected session's TTS again.
-  void audioPlayer.initialize();
   durationTimer = window.setInterval(() => {
     nowTick.value = Date.now();
   }, 1000);
 });
 
-// Play audio from whichever live session is selected.
-let unbindAudio: (() => void) | null = null;
-watch(
-  current,
-  (row) => {
-    unbindAudio?.();
-    unbindAudio = null;
-    if (row) {
-      // markRaw'd client: unwrap the reactive proxy type for TS (see Phase 4).
-      const handle = row.handle as unknown as SessionHandle;
-      unbindAudio = audioPlayer.bindClient(handle.client);
-    }
-  },
-  { immediate: true },
-);
-
 onUnmounted(() => {
   if (durationTimer !== null) {
     clearInterval(durationTimer);
   }
-  unbindAudio?.();
-  unbindAudio = null;
-  audioPlayer.release();
   stopLiveSessions();
 });
 </script>

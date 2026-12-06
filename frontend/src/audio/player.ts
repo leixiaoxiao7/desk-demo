@@ -4,7 +4,6 @@
  */
 
 import { getWSClient, sendPlaybackDone, bargeIn, state } from "../state/session";
-import type { WSClient } from "../ws/client";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
 import audioCapture from "./capture";
 
@@ -26,9 +25,6 @@ class AudioPlayer {
   // Views call initialize() on mount and release() on unmount; a leaked
   // subscription decodes every frame twice and replays the first chunk.
   private unsubscribeBinary: (() => void) | null = null;
-  // Staff views feed audio from a per-session monitor client (selected live
-  // session) instead of the singleton participant socket.
-  private unsubscribeExternal: (() => void) | null = null;
 
   async initialize(): Promise<void> {
     if (this.audioContext) return;
@@ -48,31 +44,6 @@ class AudioPlayer {
         this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
       }
     });
-  }
-
-  /**
-   * Play TTS audio from a specific session client (staff monitor view).
-   *
-   * Reception monitors several sessions through per-session monitor
-   * clients; this binds playback to the selected one. Rebinding drops the
-   * previous subscription and clears turn tracking — turn numbers restart
-   * per session, so a stale currentTurnNo would discard every new frame.
-   * Returns an unsubscribe function (call on unmount).
-   */
-  bindClient(client: WSClient): () => void {
-    this.unsubscribeExternal?.();
-    this.stop();
-    this.currentTurnNo = null;
-    this.playbackStartTime = null;
-    this.interrupted = false;
-
-    const unsubscribe = client.onBinary((header, payload) => {
-      if (header.kind === KIND_SERVER_AUDIO) {
-        this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
-      }
-    });
-    this.unsubscribeExternal = unsubscribe;
-    return unsubscribe;
   }
 
   /**
@@ -284,8 +255,6 @@ class AudioPlayer {
     this.removeResumeListener();
     this.unsubscribeBinary?.();
     this.unsubscribeBinary = null;
-    this.unsubscribeExternal?.();
-    this.unsubscribeExternal = null;
 
     if (this.audioContext) {
       this.audioContext.close();

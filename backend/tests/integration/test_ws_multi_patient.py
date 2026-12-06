@@ -60,12 +60,7 @@ def _find_live(client: TestClient, session_id: str) -> dict:
     raise AssertionError(f"session {session_id} not in live-sessions")
 
 
-def _recv_until_turn_summary(ws):
-    """Collect monitor frames until turn_summary; returns (summary, saw_audio).
-
-    2026-12-06 amendment to plan2 contract (d): monitors DO receive binary
-    TTS frames now, so the reception tab can play the selected session.
-    """
+def _recv_until_turn_summary_no_binary(ws):
     saw_binary = False
     for _ in range(MAX_FRAMES):
         message = _recv_bounded(ws)
@@ -78,7 +73,8 @@ def _recv_until_turn_summary(ws):
             continue
         msg = json.loads(message["text"])
         if msg["type"] == "turn_summary":
-            return msg, saw_binary
+            assert not saw_binary, "monitor received binary TTS before turn_summary"
+            return msg
     raise AssertionError("turn_summary did not arrive")
 
 
@@ -154,9 +150,9 @@ def test_wrong_patient_cannot_resume_others_session(two_patients):
             assert ack["payload"]["session_id"] != sid2
 
 
-def test_monitor_receives_json_and_tts_audio(two_patients):
-    """Amended contract (d): the monitor gets the JSON events AND the binary
-    TTS frames of the session it watches, so the reception tab can play them."""
+def test_monitor_receives_json_not_binary_before_turn_summary(two_patients):
+    """Contract (d) restored: the monitor gets JSON events only — the
+    reception tab stays silent; only the patient participant plays TTS."""
     text_input = {
         "type": "text_input",
         "id": "test-text",
@@ -173,9 +169,7 @@ def test_monitor_receives_json_and_tts_audio(two_patients):
                 part.send_json(text_input)
                 recv_until(mon, "transcript_final")
                 recv_until(mon, "assistant_sentence")
-                summary, saw_audio = _recv_until_turn_summary(mon)
-                assert saw_audio, "monitor got no TTS audio frames"
-                assert summary["type"] == "turn_summary"
+                _recv_until_turn_summary_no_binary(mon)
 
 
 def test_participant_leave_shows_detached_while_monitor_stays(two_patients):
@@ -352,7 +346,7 @@ def test_human_takeover_reaches_only_target_participant(two_patients):
                 try:
                     message = _recv_bounded(staff, timeout=0.5)
                 except AssertionError:
-                    break  # quiet socket
+                    break  # quiet socket = no audio, which is what we want
                 if "bytes" in message:
                     saw_staff_audio = True
                     break
@@ -360,7 +354,7 @@ def test_human_takeover_reaches_only_target_participant(two_patients):
                     break
                 if "text" in message and json.loads(message["text"])["type"] == "turn_summary":
                     break
-            assert saw_staff_audio, "monitor did not receive the human reply's TTS audio"
+            assert not saw_staff_audio, "monitor received TTS audio frames"
 
             _assert_no_matching_event(
                 p2,
