@@ -32,6 +32,17 @@ class SearchKnowledgeArgs(BaseModel):
     query: str = Field(min_length=1, max_length=200)
 
 
+class ListDoctorsArgs(BaseModel):
+    """Args for list_doctors tool."""
+
+    model_config = {"extra": "forbid"}
+
+    branch: str | None = Field(default=None, max_length=40)
+    service_id: ServiceId | None = None
+    language: Lang | None = None
+    keyword: str | None = Field(default=None, max_length=40)
+
+
 class FindSlotsArgs(BaseModel):
     """Args for find_available_slots tool."""
 
@@ -154,6 +165,7 @@ class DeclineArgs(BaseModel):
 # Map tool names to their argument models
 TOOL_ARGS_MAP = {
     "search_knowledge": SearchKnowledgeArgs,
+    "list_doctors": ListDoctorsArgs,
     "find_available_slots": FindSlotsArgs,
     "identify_patient": IdentifyPatientArgs,
     "list_my_appointments": ListMyAppointmentsArgs,
@@ -184,6 +196,43 @@ def _get_clinic():
 
         _clinic_obj = load_clinic()
     return _clinic_obj
+
+
+def _fold(text: str | None) -> str:
+    """Casefold + strip spaces for fuzzy matching."""
+    return (text or "").casefold().replace(" ", "")
+
+
+def _pick(localized, lang: Lang) -> str:
+    """Pick one language from a LocalizedName-like object."""
+    return getattr(localized, lang, None) or getattr(localized, "yue", "") or getattr(localized, "en", "")
+
+
+_WEEKDAY_NAMES = {
+    "yue": ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"],
+    "zh": ["星期一", "星期二", "星期三", "星期四", "星期五", "星期六", "星期日"],
+    "en": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+}
+_SESSION_NAMES = {
+    "yue": {"am": "上午", "pm": "下午"},
+    "zh": {"am": "上午", "pm": "下午"},
+    "en": {"am": "morning", "pm": "afternoon"},
+}
+_WEEKDAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+
+
+def _format_schedule(schedule: dict, lang: Lang) -> str:
+    """Humanize a doctor's weekly schedule, e.g. '星期一上午/下午; 星期三上午'."""
+    days = _WEEKDAY_NAMES.get(lang, _WEEKDAY_NAMES["en"])
+    sessions = _SESSION_NAMES.get(lang, _SESSION_NAMES["en"])
+    parts = []
+    for i, day in enumerate(_WEEKDAY_KEYS):
+        slots = schedule.get(day) or []
+        if not slots:
+            continue
+        sess = "/".join(sessions[s] for s in ("am", "pm") if s in slots)
+        parts.append(f"{days[i]} {sess}" if lang == "en" else f"{days[i]}{sess}")
+    return "; ".join(parts)
 
 
 # ====================
@@ -373,6 +422,7 @@ class ToolRegistry:
         self._services = services
         self._tools = {
             "search_knowledge": self._search_knowledge,
+            "list_doctors": self._list_doctors,
             "find_available_slots": self._find_available_slots,
             "identify_patient": self._identify_patient,
             "list_my_appointments": self._list_my_appointments,
@@ -411,6 +461,7 @@ class ToolRegistry:
         # Map tool names to their arg models
         arg_models = {
             "search_knowledge": SearchKnowledgeArgs,
+            "list_doctors": ListDoctorsArgs,
             "find_available_slots": FindSlotsArgs,
             "identify_patient": IdentifyPatientArgs,
             "list_my_appointments": ListMyAppointmentsArgs,
@@ -535,6 +586,78 @@ class ToolRegistry:
             })
 
         return {"tool": "search_knowledge", "sources": sources}
+
+    async def _list_doctors(self, args: dict, turn, deps) -> dict:
+        """List doctors with full localized profiles, filtered by branch,
+        service, language, or a free-text keyword (matched against specialty,
+        bio, names and aliases). Grounds doctor recommendations in clinic.json
+        instead of truncated KB snippets."""
+        clinic = _get_clinic()
+        lang = self._reply_lang(turn)
+
+        service_id = args.get("service_id")
+        language = args.get("language")
+        keyword = _fold(args.get("keyword"))
+        branch_id = None
+
+        branch_q = _fold(args.get("branch"))
+        if branch_q:
+            for b in clinic.branches:
+                candidates = [b.id, b.name.yue, b.name.en, b.name.zh, *b.aliases]
+                if any(branch_q in _fold(c) for c in candidates if c):
+                    branch_id = b.id
+                    break
+            if branch_id is None:
+                return {"tool": "list_doctors", "doctors": [], "count": 0,
+                        "error": "branch_not_found"}
+
+        matches = []
+        for doc in clinic.doctors:
+            if branch_id and doc.branch != branch_id:
+                continue
+            if service_id and service_id not in doc.services:
+                continue
+            if language and language not in doc.languages:
+                continue
+            if keyword:
+                haystacks = [
+                    doc.specialty,
+                    doc.name.yue, doc.name.en, doc.name.zh,
+                    *doc.aliases,
+                    doc.profile.get("yue", ""),
+                    doc.profile.get("en", ""),
+                    doc.profile.get("zh", ""),
+                ]
+                if not any(keyword in _fold(h) for h in haystacks if h):
+                    continue
+            matches.append(doc)
+
+        doctors_out = []
+        for doc in matches:
+            branch = clinic.get_branch(doc.branch)
+            profile_text = (
+                doc.profile.get(lang)
+                or doc.profile.get("yue")
+                or doc.profile.get("en")
+                or ""
+            )
+            doctors_out.append({
+                "id": doc.id,
+                "name": _pick(doc.name, lang),
+                "name_en": doc.name.en,
+                "branch_id": doc.branch,
+                "branch": _pick(branch.name, lang) if branch else doc.branch,
+                "specialty": doc.specialty,
+                "languages": doc.languages,
+                "services": [
+                    _pick(svc.name, lang) if (svc := clinic.get_service(sid)) else sid
+                    for sid in doc.services
+                ],
+                "schedule": _format_schedule(doc.schedule, lang),
+                "profile": profile_text,
+            })
+
+        return {"tool": "list_doctors", "doctors": doctors_out, "count": len(doctors_out)}
 
     async def _find_available_slots(self, args: dict, turn, deps) -> dict:
         """Find available appointment slots."""

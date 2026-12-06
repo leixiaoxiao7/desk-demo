@@ -29,6 +29,7 @@ def test_tool_registry_complete():
     """Test that TOOL_REGISTRY contains all expected tools."""
     expected_tools = {
         "search_knowledge",
+        "list_doctors",
         "find_available_slots",
         "identify_patient",
         "list_my_appointments",
@@ -705,6 +706,99 @@ class TestFindAvailableSlotsDoctorResolution:
         assert result["slots"]
         assert all(s["doctor_id"] == "dr_lam_ht" for s in result["slots"])
         assert all(s["branch_id"] == "central" for s in result["slots"])
+
+
+class TestListDoctors:
+    """list_doctors returns full localized profiles from clinic.json so doctor
+    recommendations can include what each doctor is good at."""
+
+    @staticmethod
+    def _make(reply_lang="yue"):
+        from types import SimpleNamespace
+
+        from app.agent.tools import ToolRegistry
+
+        turn = SimpleNamespace(reply_lang=reply_lang)
+        return ToolRegistry(), turn, SimpleNamespace()
+
+    async def test_no_filters_returns_all_doctors_with_profiles(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({}, turn, deps)
+        assert result["count"] == 7
+        d0 = result["doctors"][0]
+        assert d0["id"] == "dr_chan_tm"
+        assert d0["name"] == "陳大文醫生"
+        assert d0["branch"] == "中環分店"
+        assert d0["profile"]  # full bio, not a truncated snippet
+        assert "慢性病" in d0["profile"]
+        assert d0["schedule"]
+        assert d0["services"] == ["普通科", "流感疫苗"]
+
+    async def test_filter_by_service(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"service_id": "child"}, turn, deps)
+        assert {d["id"] for d in result["doctors"]} == {"dr_wong_ml", "dr_lam_ht"}
+
+    async def test_filter_by_language(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"language": "zh"}, turn, deps)
+        assert {d["id"] for d in result["doctors"]} == {"dr_chen_wei", "dr_wong_ml"}
+
+    async def test_filter_by_branch_alias(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"branch": "沙田"}, turn, deps)
+        assert {d["id"] for d in result["doctors"]} == {
+            "dr_wong_ml",
+            "dr_tsang_km",
+            "dr_ho_kh",
+        }
+
+    async def test_unknown_branch_returns_not_found(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"branch": "尖沙咀"}, turn, deps)
+        assert result["doctors"] == []
+        assert result["error"] == "branch_not_found"
+
+    async def test_keyword_matches_profile_and_specialty(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"keyword": "慢性病"}, turn, deps)
+        assert [d["id"] for d in result["doctors"]] == ["dr_chan_tm"]
+
+    async def test_keyword_matches_doctor_name_alias(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors({"keyword": "陳大文"}, turn, deps)
+        assert [d["id"] for d in result["doctors"]] == ["dr_chan_tm"]
+
+    async def test_reply_lang_localization_en(self):
+        reg, turn, deps = self._make(reply_lang="en")
+        result = await reg._list_doctors({"service_id": "child"}, turn, deps)
+        wong = next(d for d in result["doctors"] if d["id"] == "dr_wong_ml")
+        assert wong["name"] == "Dr Wong Mei Ling"
+        assert wong["branch"] == "Sha Tin branch"
+        assert "paediatric" in wong["profile"].lower()
+        assert "Mon" in wong["schedule"]
+
+    async def test_combined_filters(self):
+        reg, turn, deps = self._make()
+        result = await reg._list_doctors(
+            {"service_id": "body_check", "branch": "mongkok"}, turn, deps
+        )
+        assert [d["id"] for d in result["doctors"]] == ["dr_lee_kf"]
+
+    async def test_args_model_rejects_extra_fields(self):
+        from app.agent.tools import ListDoctorsArgs
+
+        with pytest.raises(ValidationError):
+            ListDoctorsArgs(unknown_field="x")
+
+    async def test_args_model_accepts_all_filters(self):
+        from app.agent.tools import ListDoctorsArgs
+
+        args = ListDoctorsArgs(
+            branch="central", service_id="gp", language="yue", keyword="慢性"
+        )
+        assert args.branch == "central"
+        assert args.service_id == "gp"
 
 
 def test_build_system_prompt_with_patient():

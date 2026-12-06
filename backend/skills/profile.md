@@ -1,6 +1,6 @@
 ---
 name: profile
-description: Save or update caller's name, spelling, pronunciation, family members, and consent for memory.
+description: Register new patients; save or update caller's name, spelling, pronunciation, family members, and consent for memory.
 examples:
   - 我叫雷瀟瀟，雷電嘅雷，瀟灑嘅瀟
   - My name is Kelly Chan, K-E-L-L-Y
@@ -10,6 +10,8 @@ examples:
   - 可以記住我嘅名同偏好
   - My surname is Lee, phone 9234 5678
   - 我個仔叫李子軒
+  - 我想登記做新病人
+  - I'm a new patient, can I register?
 tools:
   - identify_patient
   - propose_profile_update
@@ -29,5 +31,10 @@ abstain_template: abstain
    do not ask a separate consent question for family members.
 5. If the tool returns NAME_SPELLING_UNCLEAR, ask the question given in its hint.
 6. A caller who is not identified and saves their own profile must give a phone number.
+7. New patient registration: when an unidentified caller wants to register, collect in this order —
+   full name (with spelling per step 1), phone number, and consent (step 2) — then call
+   propose_profile_update with target="self" and the phone. Once the caller confirms the card they
+   are registered and identified; continue any pending request, such as a booking, without asking
+   for name or phone again.
 ## Must not
 - Store medical conditions, ID numbers, or anything the caller did not ask you to remember.

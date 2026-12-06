@@ -80,6 +80,17 @@ RULES: list[tuple[str, re.Pattern]] = [
             re.IGNORECASE,
         ),
     ),
+    # 4.4. Doctor introductions / recommendations (before slot-finding)
+    (
+        "clinic_faq",
+        re.compile(
+            r"推薦|推荐|介紹|介绍|擅長|擅长|專長|专长|履歷|履历|"
+            r"邊個醫生好|邊位醫生|哪位醫生|哪个医生|咩醫生|乜醫生|"
+            r"what\s+doctors?|which\s+doctor|recommend.{0,20}doctor|"
+            r"doctor.{0,20}(recommend|good\s+at|speciali[sz]e|profile|background|experience)",
+            re.IGNORECASE,
+        ),
+    ),
     # 4.5. Slot-finding patterns (before generic booking) - for sl-zh-01 and similar
     (
         "booking",
@@ -105,6 +116,15 @@ RULES: list[tuple[str, re.Pattern]] = [
         "profile",
         re.compile(
             r"(電話|电话|phone|number).{0,30}(姓|surname)|(姓|surname).{0,30}(電話|电话|phone|number)",
+            re.IGNORECASE,
+        ),
+    ),
+    # 6.5. New patient registration
+    (
+        "profile",
+        re.compile(
+            r"登記|登记|註冊|注册|新病人|新用戶|新用户|"
+            r"new\s+(patient|user)|register|sign[ -]?up|第一次(嚟|來|睇|看).{0,10}(診所|诊所|呢度|这里|這裡)",
             re.IGNORECASE,
         ),
     ),

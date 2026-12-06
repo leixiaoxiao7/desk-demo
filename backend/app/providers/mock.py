@@ -507,7 +507,9 @@ class DemoMockLLM:
             return "profile"
         if "recall_memory" in tool_names or "propose_forget" in tool_names:
             return "memory_qa"
-        if tool_names == {"search_knowledge"}:
+        # clinic_faq carries search_knowledge (and list_doctors); booking also
+        # whitelists search_knowledge but is caught above by find_available_slots.
+        if "search_knowledge" in tool_names:
             return "clinic_faq"
         if "identify_patient" in tool_names:
             return "identify"
@@ -547,6 +549,23 @@ class DemoMockLLM:
                     tool_data = json.loads(tool_msg.content)
                 except:
                     tool_data = {}
+
+                # clinic_faq round 2: answer doctor questions from list_doctors profiles
+                if skill == "clinic_faq" and "doctors" in tool_data:
+                    doctors = tool_data.get("doctors", [])
+                    if doctors:
+                        reply = "；".join(
+                            f"{d.get('name', '')}（{d.get('branch', '')}）：{d.get('profile', '')[:80]}"
+                            for d in doctors[:3]
+                        )
+                        yield TextDelta(text=reply)
+                        yield Usage(prompt_tokens=100, completion_tokens=40)
+                        yield Done(finish_reason="stop")
+                        return
+                    yield TextDelta(text="Sorry, no doctors match those criteria.")
+                    yield Usage(prompt_tokens=100, completion_tokens=10)
+                    yield Done(finish_reason="stop")
+                    return
 
                 # clinic_faq round 2: echo sources if they cover the query, else ABSTAIN
                 if skill == "clinic_faq" and "sources" in tool_data:
@@ -995,6 +1014,52 @@ class DemoMockLLM:
                 )
                 yield Done(finish_reason="tool_calls")
                 return
+
+        # clinic_faq: doctor introductions via list_doctors (before KB fallback)
+        doctor_info_hit = any(
+            w in user_text
+            for w in ['推薦', '推荐', '介紹', '介绍', '擅長', '擅长', '專長', '专长',
+                      '履歷', '履历', '邊個醫生', '邊位醫生', '哪位醫生', '哪个医生',
+                      '咩醫生', '乜醫生', '醫生名單', '医生名单']
+        ) or any(
+            w in user_text.lower()
+            for w in ['what doctor', 'which doctor', 'recommend', 'specialise',
+                      'specialize', 'doctor']
+        )
+        if doctor_info_hit and "list_doctors" in tool_map:
+            lower = user_text.lower()
+            args: dict = {}
+            if any(w in user_text for w in ['兒科', '儿科']) or 'paediatric' in lower or 'child' in lower:
+                args["service_id"] = "child"
+            elif any(w in user_text for w in ['身體檢查', '身体检查', '體檢', '体检']) or 'health check' in lower or 'body check' in lower:
+                args["service_id"] = "body_check"
+            elif '流感' in user_text or 'flu' in lower:
+                args["service_id"] = "flu_vaccine"
+            elif '普通科' in user_text or 'general' in lower:
+                args["service_id"] = "gp"
+            if '普通話' in user_text or '普通话' in user_text or 'mandarin' in lower:
+                args["language"] = "zh"
+            elif '廣東話' in user_text or '广东话' in user_text or 'cantonese' in lower:
+                args["language"] = "yue"
+            elif '英文' in user_text or '英語' in user_text or '英语' in user_text or 'english' in lower:
+                args["language"] = "en"
+            if '中環' in user_text or '中环' in user_text or 'central' in lower:
+                args["branch"] = "central"
+            elif '旺角' in user_text or 'mong kok' in lower or 'mongkok' in lower:
+                args["branch"] = "mongkok"
+            elif '沙田' in user_text or 'sha tin' in lower or 'shatin' in lower:
+                args["branch"] = "shatin"
+            yield ToolCallsReady(
+                calls=[
+                    ToolCall(
+                        id="call_doctors",
+                        name="list_doctors",
+                        arguments=args,
+                    )
+                ]
+            )
+            yield Done(finish_reason="tool_calls")
+            return
 
         # clinic_faq: search_knowledge (fallback if nothing else matched)
         if "search_knowledge" in tool_map:

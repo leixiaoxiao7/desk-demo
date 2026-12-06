@@ -187,6 +187,44 @@ def test_route_rule_profile_naming(router):
     assert result.method == "rule"
 
 
+def test_route_rule_profile_registration(router):
+    """New patient registration intent routes to profile."""
+    for text in [
+        "我想登記做新病人",
+        "我是新用户，想登记一下",
+        "I'm a new patient, can I register?",
+    ]:
+        ctx = RoutingContext(
+            text=text,
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+        )
+        result = router.route(ctx)
+
+        assert result.skill == "profile", text
+        assert result.method == "rule", text
+
+
+def test_route_rule_doctor_recommendation(router):
+    """Doctor introduction / recommendation questions route to clinic_faq."""
+    for text in [
+        "邊個醫生擅長兒科？",
+        "可以推薦一位医生吗？",
+        "Which doctor is good at health checks?",
+    ]:
+        ctx = RoutingContext(
+            text=text,
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+        )
+        result = router.route(ctx)
+
+        assert result.skill == "clinic_faq", text
+        assert result.method == "rule", text
+
+
 def test_route_pending_booking(router):
     """Test pending action routing for booking."""
     ctx = RoutingContext(
