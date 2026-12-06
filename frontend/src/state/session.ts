@@ -486,24 +486,6 @@ export function endSession(endedBy: "patient" | "staff"): void {
 }
 
 /**
- * Reset the call: archive the current conversation, clear session_id from
- * sessionStorage, disconnect, and reconnect. This is for the NewCallButton in T18.
- */
-export function resetCall(): void {
-  archiveCurrentCall();
-  clearStoredSessionId();
-  wsClient.disconnect();
-
-  // Clear conversation and state
-  Object.assign(state, initialState());
-
-  // Reconnect after a short delay
-  setTimeout(() => {
-    wsClient.connect(state.langMode);
-  }, 100);
-}
-
-/**
  * Send text input. User bubbles come from server `transcript_final` echo.
  */
 export function sendText(text: string): void {

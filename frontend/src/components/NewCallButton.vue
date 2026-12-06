@@ -1,9 +1,13 @@
 <template>
-  <button class="new-call-button" @click="resetCall">New Call</button>
+  <button class="new-call-button" @click="onNewCall">New Call</button>
 </template>
 
 <script setup lang="ts">
-import { resetCall } from "../state/session";
+import { endSession } from "../state/session";
+
+function onNewCall() {
+  endSession("staff");
+}
 </script>
 
 <style scoped>

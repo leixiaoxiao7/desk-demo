@@ -318,7 +318,7 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted, watch } from "vue";
-import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover } from "../state/session";
+import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover, endSession } from "../state/session";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
 import SessionEndedBanner from "../components/SessionEndedBanner.vue";
@@ -414,8 +414,7 @@ function sendTakeoverMessage() {
 
 function endCall() {
   if (window.confirm("确定结束此通话？")) {
-    console.log("[ReceptionistView] Ended call");
-    // TODO: 实际结束通话逻辑
+    endSession("staff");
   }
 }
 
