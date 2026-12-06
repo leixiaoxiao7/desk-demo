@@ -38,6 +38,7 @@
           <SourcesPanel v-show="activeTab === 'Sources'" />
           <MemoryPanel v-show="activeTab === 'Memory'" />
           <TraceInspector v-show="activeTab === 'Trace'" />
+          <CallHistoryPanel v-show="activeTab === 'History'" />
         </div>
       </div>
     </div>
@@ -46,7 +47,7 @@
 
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted, watch } from "vue";
-import { connectSession, state } from "../state/session";
+import { archivedCalls, connectSession, state } from "../state/session";
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import StatusBar from "../components/StatusBar.vue";
@@ -60,14 +61,16 @@ import HandoffBanner from "../components/HandoffBanner.vue";
 import SourcesPanel from "../components/SourcesPanel.vue";
 import MemoryPanel from "../components/MemoryPanel.vue";
 import TraceInspector from "../components/TraceInspector.vue";
+import CallHistoryPanel from "../components/CallHistoryPanel.vue";
 
-const tabs = ["Sources", "Memory", "Trace"];
+const tabs = ["Sources", "Memory", "Trace", "History"];
 const activeTab = ref("Sources");
 
 function getBadgeCount(tab: string): number {
   if (tab === "Sources") return state.sources.length;
   if (tab === "Memory") return state.memory.length;
   if (tab === "Trace") return state.traces.length;
+  if (tab === "History") return archivedCalls.value.length;
   return 0;
 }
 

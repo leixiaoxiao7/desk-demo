@@ -29,10 +29,10 @@
         <div
           v-for="(msg, idx) in recentMessages"
           :key="idx"
-          :class="['message', msg.role]"
+          :class="['message', msg.role, msg.senderType]"
         >
           <div class="bubble">{{ msg.text }}</div>
-          <span class="meta">{{ msg.role === 'user' ? 'VOICE' : 'AUDIO' }}</span>
+          <span class="meta">{{ messageLabel(msg) }}</span>
         </div>
 
         <!-- AI Audio Playing Status -->
@@ -148,6 +148,12 @@ const isStarting = ref(false);
 
 // Recent 5 messages
 const recentMessages = computed(() => state.conversation.slice(-5));
+
+function messageLabel(msg: { role: string; senderType?: string }): string {
+  if (msg.role === "user") return "VOICE";
+  if (msg.senderType === "human") return "Human Service";
+  return "Agent";
+}
 
 // Voice button state
 const voiceState = computed(() => {
@@ -417,6 +423,11 @@ onUnmounted(() => {
   background: #eaf7f4;
   border: 1px solid #c6e4dd;
   border-radius: 1.125rem 1.125rem 1.125rem 0.25rem;
+}
+
+.message.assistant.human .bubble {
+  background: #f3f7ff;
+  border-color: #c5d4f5;
 }
 
 .bubble {

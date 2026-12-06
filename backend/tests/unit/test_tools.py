@@ -459,6 +459,102 @@ def test_build_system_prompt_basic():
     assert "14:30" in prompt
 
 
+def test_language_directive_per_language():
+    """Each reply language states its script and forbids the other two."""
+    from app.agent.prompts import build_language_directive
+
+    zh = build_language_directive("zh")
+    assert "REPLY_LANGUAGE: Mandarin" in zh
+    assert "SIMPLIFIED" in zh
+
+    yue = build_language_directive("yue")
+    assert "REPLY_LANGUAGE: Cantonese" in yue
+    assert "TRADITIONAL" in yue
+
+    en = build_language_directive("en")
+    assert "REPLY_LANGUAGE: English" in en
+    assert "Do not write any Chinese characters" in en
+
+    # The caller can switch language mid-call; the directive must say so,
+    # otherwise the model mirrors the history window's language.
+    for directive in (zh, yue, en):
+        assert "Earlier turns" in directive
+
+
+def test_build_system_prompt_repeats_language_directive_at_end():
+    """The rule is restated after the doctor/profile/SOP blocks.
+
+    Stated only at the top of a long prompt it loses to the history window.
+    """
+    clinic = {
+        "group_name_en": "Demo Medical Group",
+        "group_name_zh": "示範醫療集團",
+        "branches": [],
+        "doctors": [],
+        "services": [],
+    }
+
+    prompt = build_system_prompt(
+        clinic=clinic,
+        reply_lang="zh",
+        skill_name="booking",
+        skill_sop="Book appointments per SOP.",
+        now=datetime(2026, 12, 9, 14, 30),
+    )
+
+    assert prompt.count("REPLY_LANGUAGE: Mandarin") == 2
+    assert prompt.rstrip().endswith(
+        "write the whole reply in the language above."
+    )
+
+
+def test_build_messages_restates_language_after_history():
+    """The language rule must be the last thing before the model generates.
+
+    Production case: 7 Mandarin turns in history, then an English clip. The
+    rule has to sit after that history or the model keeps writing Chinese.
+    """
+    from types import SimpleNamespace
+
+    from app.agent.graph import build_messages
+    from app.runtime.history import History, HistoryTurn
+
+    history = History()
+    history._turns.append(
+        HistoryTurn(
+            user_text="你好，我想预约一下医生",
+            user_lang="zh",
+            assistant_text="好的，请问是您本人看诊吗？",
+            reply_lang="zh",
+        )
+    )
+
+    messages = build_messages(
+        state={
+            "user_text": "Hello, I would like to book an appointment",
+            "reply_lang": "en",
+            "patient": None,
+            "memories": [],
+            "pending": None,
+        },
+        turn=SimpleNamespace(now=datetime(2026, 12, 9, 14, 30)),
+        deps=SimpleNamespace(
+            clinic_data={"branches": [], "doctors": [], "services": []}
+        ),
+        skill_spec=SimpleNamespace(name="booking", sop="Book appointments per SOP."),
+        history=history,
+    )
+
+    assert [m.role for m in messages] == [
+        "system",
+        "user",
+        "assistant",
+        "user",
+        "system",
+    ]
+    assert "REPLY_LANGUAGE: English" in messages[-1].content
+
+
 def test_build_system_prompt_with_patient():
     """Test system prompt with patient profile."""
     clinic = {

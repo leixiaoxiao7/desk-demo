@@ -539,3 +539,167 @@ async def get_staff_overview() -> dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to get staff overview: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get staff overview")
+
+
+# ====================
+# Appointments & Patients
+# ====================
+
+
+@router.get("/api/staff/appointments/today")
+async def get_today_appointments(status: str | None = None) -> dict[str, Any]:
+    """Get today's appointments with patient and doctor details.
+
+    Args:
+        status: Optional filter by status (booked/cancelled)
+
+    Returns:
+        {appointments: [{ref, doctor_id, doctor_name, branch_id, service_id, service_name,
+                         start, patient_name, phone_last4, patient_id, relation, status,
+                         created_by, created_at}]}
+    """
+    deps = get_deps()
+
+    try:
+        today_start = clock.now().replace(hour=0, minute=0, second=0, microsecond=0).isoformat()
+
+        # Build query
+        sql = """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
+                        phone, patient_id, relation, status, created_by, created_at
+                 FROM appointments
+                 WHERE DATE(start) = DATE(?)"""
+        params: list[Any] = [today_start]
+
+        if status:
+            sql += " AND status = ?"
+            params.append(status)
+
+        sql += " ORDER BY start ASC"
+
+        appointments = await deps.repo.execute(sql, tuple(params), fetch_all=True)
+
+        # Enrich with doctor/service names
+        for apt in appointments:
+            phone = apt["phone"]
+            apt["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
+            del apt["phone"]
+
+            # Get doctor name
+            doctor = next((d for d in deps.clinic_data.get("doctors", []) if d["id"] == apt["doctor_id"]), None)
+            apt["doctor_name"] = doctor.get("name", {}).get("zh", "Unknown") if doctor else "Unknown"
+
+            # Get service name
+            service = next((s for s in deps.clinic_data.get("services", []) if s["id"] == apt["service_id"]), None)
+            apt["service_name"] = service.get("name", {}).get("zh", "Unknown") if service else "Unknown"
+
+        return {"appointments": appointments}
+
+    except Exception as e:
+        logger.error(f"Failed to get today appointments: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get today appointments")
+
+
+@router.get("/api/staff/patients/search")
+async def search_patient(phone: str) -> dict[str, Any]:
+    """Search patient by phone number.
+
+    Args:
+        phone: Patient phone number
+
+    Returns:
+        {patient: {patient_id, phone, name_zh, name_en, preferred_call, lang_pref, ...},
+         family: [{member_id, relation, name_zh, name_en, ...}],
+         appointments: [{ref, start, doctor_name, service_name, status, ...}]}
+    """
+    deps = get_deps()
+
+    try:
+        # Find patient
+        patients = await deps.repo.execute(
+            "SELECT * FROM patients WHERE phone = ?", (phone,), fetch_all=True
+        )
+
+        if not patients:
+            raise HTTPException(status_code=404, detail="Patient not found")
+
+        patient = patients[0]
+        patient_id = patient["patient_id"]
+
+        # Mask phone
+        patient["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
+        del patient["phone"]
+
+        # Get family members
+        family = await deps.repo.execute(
+            "SELECT * FROM family_members WHERE patient_id = ?", (patient_id,), fetch_all=True
+        )
+
+        # Get appointments (last 20)
+        appointments = await deps.repo.execute(
+            """SELECT ref, doctor_id, branch_id, service_id, start,
+                      patient_name, relation, status, created_by, created_at
+               FROM appointments
+               WHERE patient_id = ?
+               ORDER BY start DESC
+               LIMIT 20""",
+            (patient_id,),
+            fetch_all=True,
+        )
+
+        # Enrich appointments
+        for apt in appointments:
+            doctor = next((d for d in deps.clinic_data.get("doctors", []) if d["id"] == apt["doctor_id"]), None)
+            apt["doctor_name"] = doctor.get("name", {}).get("zh", "Unknown") if doctor else "Unknown"
+
+            service = next((s for s in deps.clinic_data.get("services", []) if s["id"] == apt["service_id"]), None)
+            apt["service_name"] = service.get("name", {}).get("zh", "Unknown") if service else "Unknown"
+
+        return {"patient": patient, "family": family, "appointments": appointments}
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to search patient: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to search patient")
+
+
+@router.get("/api/staff/doctor/{doctor_id}/appointments")
+async def get_doctor_appointments(doctor_id: str, date: str | None = None) -> dict[str, Any]:
+    """Get appointments for a specific doctor.
+
+    Args:
+        doctor_id: Doctor identifier
+        date: Optional date filter (YYYY-MM-DD), defaults to today
+
+    Returns:
+        {appointments: [{ref, start, patient_name, phone_last4, service_name, status, ...}]}
+    """
+    deps = get_deps()
+
+    try:
+        target_date = date or clock.now().date().isoformat()
+
+        appointments = await deps.repo.execute(
+            """SELECT ref, doctor_id, branch_id, service_id, start, patient_name,
+                      phone, patient_id, relation, status, created_by, created_at
+               FROM appointments
+               WHERE doctor_id = ? AND DATE(start) = ?
+               ORDER BY start ASC""",
+            (doctor_id, target_date),
+            fetch_all=True,
+        )
+
+        # Enrich
+        for apt in appointments:
+            phone = apt["phone"]
+            apt["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
+            del apt["phone"]
+
+            service = next((s for s in deps.clinic_data.get("services", []) if s["id"] == apt["service_id"]), None)
+            apt["service_name"] = service.get("name", {}).get("zh", "Unknown") if service else "Unknown"
+
+        return {"appointments": appointments}
+
+    except Exception as e:
+        logger.error(f"Failed to get doctor appointments: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to get doctor appointments")

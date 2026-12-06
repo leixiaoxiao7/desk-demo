@@ -17,32 +17,32 @@
           <DemoBadge />
           <span>今日 <strong>{{ doctorSummary.appointmentsTotal }}</strong> 位预约</span>
           <span class="sep">·</span>
-          <span>AI 预问诊完成 <strong>{{ doctorSummary.previsitDone }}</strong></span>
-          <span class="sep">·</span>
-          <span>风险标记 <strong>{{ doctorSummary.riskFlags }}</strong></span>
-          <span class="sep">·</span>
-          <span>预计节省 <strong>{{ doctorSummary.minutesSaved }}</strong> 分钟</span>
+          <span v-if="loading">加载中...</span>
         </div>
 
         <div class="doc-columns">
           <div class="vd-card schedule">
-            <h2 class="vd-section-title">预约时段 · {{ slots.length }} 位患者</h2>
+            <h2 class="vd-section-title">预约时段 · {{ appointments.length }} 位患者</h2>
+            <div v-if="loading" class="empty">加载中...</div>
+            <div v-else-if="appointments.length === 0" class="empty">暂无预约</div>
             <div
-              v-for="s in slots"
-              :key="s.id"
+              v-else
+              v-for="apt in appointments"
+              :key="apt.ref"
               class="slot"
-              :class="{ active: s.id === selectedId }"
-              @click="selectedId = s.id"
+              :class="{ active: apt.ref === selectedId }"
+              @click="selectedId = apt.ref"
             >
-              <div class="time">{{ s.time }}</div>
+              <div class="time">{{ formatTime(apt.start) }}</div>
               <div class="meta">
                 <div class="name-row">
-                  <span class="name">{{ patientName(s.patientId) }}</span>
-                  <span v-if="s.previsitDone" class="vd-pill ok sm-pill">AI 已预问诊</span>
+                  <span class="name">{{ apt.patient_name }}</span>
                 </div>
-                <div class="cc">{{ s.complaint }}</div>
+                <div class="cc">{{ apt.service_name }}</div>
               </div>
-              <span class="vd-pill" :class="pillClass(s.status)">{{ s.statusLabel }}</span>
+              <span class="vd-pill" :class="pillClass(apt.status)">
+                {{ apt.status === 'booked' ? '已预约' : '已取消' }}
+              </span>
             </div>
           </div>
 
@@ -50,44 +50,31 @@
             <template v-if="current">
               <div class="vd-card patient-head">
                 <div class="who">
-                  <div class="avatar lg">{{ patientName(current.patientId)[0] }}</div>
+                  <div class="avatar lg">{{ current.patient_name[0] }}</div>
                   <div>
-                    <div class="name">{{ patientName(current.patientId) }}</div>
+                    <div class="name">{{ current.patient_name }}</div>
                     <div class="sub">
-                      ****{{ patientPhone(current.patientId) }} · 复诊
-                      {{ isRevisit(current.patientId) ? "是" : "否" }}
+                      ****{{ current.phone_last4 }} · {{ current.ref }}
                     </div>
                   </div>
                 </div>
                 <div class="actions">
-                  <button class="vd-btn primary" @click="markDoctorDone(current.id)">确认诊断</button>
-                  <button class="vd-btn ghost">修改处方</button>
-                  <button class="vd-btn ghost" @click="openDoctorReschedule(current.id)">改约</button>
+                  <button class="vd-btn primary" @click="markDoctorDone(current.ref)">确认诊断</button>
+                  <button class="vd-btn ghost" @click="openDoctorReschedule(current.ref)">改约</button>
                 </div>
               </div>
 
               <div class="vd-card panel panel-badge-wrap">
                 <DemoBadge />
-                <h2 class="vd-section-title">AI 来电预问诊摘要</h2>
-                <p class="brief-source">
-                  来源：AI 语音助手 · {{ current.aiBriefSource.timeAgo }} ·
-                  {{ current.aiBriefSource.lang }}
+                <h2 class="vd-section-title">患者信息</h2>
+                <p class="brief">
+                  预约服务：{{ current.service_name }}<br/>
+                  预约时间：{{ formatTime(current.start) }}<br/>
+                  状态：{{ current.status === 'booked' ? '已预约' : '已取消' }}
                 </p>
-                <p class="brief">{{ current.aiBrief }}</p>
-              </div>
-
-              <div class="vd-card panel">
-                <h2 class="vd-section-title">AI 建议处置</h2>
-                <ul class="suggest">
-                  <li v-for="(sug, i) in current.suggestions" :key="i">{{ sug }}</li>
-                </ul>
-              </div>
-
-              <div class="vd-card panel" v-if="current.risks?.length">
-                <h2 class="vd-section-title">风险标记</h2>
-                <div class="risk-row">
-                  <span v-for="r in current.risks" :key="r" class="vd-pill err">⚠ {{ r }}</span>
-                </div>
+                <p class="brief-source">
+                  真实数据 · 从数据库读取
+                </p>
               </div>
             </template>
             <div v-else class="vd-card empty">请在左侧选择一位患者</div>
@@ -101,18 +88,19 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed } from "vue";
+import { ref, computed, onMounted } from "vue";
 import RoleSidebar from "../components/RoleSidebar.vue";
 import DemoBadge from "../components/DemoBadge.vue";
-import { patientById } from "../demo/scenario";
-import {
-  doctorSlots as slots,
-  doctorSummary,
-  markDoctorDone,
-  openDoctorReschedule,
-  toastMessage,
-} from "../demo/store";
-import type { DoctorSlot } from "../demo/types";
+
+interface Appointment {
+  ref: string;
+  start: string;
+  patient_name: string;
+  phone_last4: string;
+  service_name: string;
+  status: 'booked' | 'cancelled';
+  patient_id: string | null;
+}
 
 const nav = [
   { key: "today", label: "今日门诊", icon: "📅", hash: "/doctor" },
@@ -121,34 +109,79 @@ const nav = [
   { key: "settings", label: "排班", icon: "⚙", hash: "/doctor" },
 ];
 
-const selectedId = ref("S-02");
+const selectedId = ref<string | null>(null);
+const appointments = ref<Appointment[]>([]);
+const loading = ref(false);
+const toastMessage = ref("");
 
-const current = computed(() => slots.find((s) => s.id === selectedId.value));
+// Mock doctor ID - 实际应用中从登录状态获取
+const DOCTOR_ID = "d01";
 
-function patientName(patientId: string): string {
-  return patientById(patientId)?.name ?? "患者";
+const doctorSummary = computed(() => ({
+  appointmentsTotal: appointments.value.filter(a => a.status === 'booked').length,
+  previsitDone: 0, // TODO: 从session数据计算
+  riskFlags: 0,
+  minutesSaved: 0,
+}));
+
+const current = computed(() =>
+  appointments.value.find((a) => a.ref === selectedId.value)
+);
+
+function formatTime(isoString: string): string {
+  const date = new Date(isoString);
+  return date.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' });
 }
 
-function patientPhone(patientId: string): string {
-  return patientById(patientId)?.phoneLast4 ?? "----";
-}
-
-function isRevisit(patientId: string): boolean {
-  return patientId === "P-02" || patientId === "P-06";
-}
-
-function pillClass(status: DoctorSlot["status"]) {
+function pillClass(status: string) {
   switch (status) {
-    case "done":
+    case "booked":
       return "ok";
-    case "now":
-      return "info";
-    case "late":
-      return "warn";
+    case "cancelled":
+      return "muted";
     default:
       return "muted";
   }
 }
+
+async function fetchAppointments() {
+  loading.value = true;
+  try {
+    const response = await fetch(
+      `http://localhost:8000/api/staff/doctor/${DOCTOR_ID}/appointments`
+    );
+    if (!response.ok) {
+      throw new Error(`HTTP ${response.status}`);
+    }
+    const data = await response.json();
+    appointments.value = data.appointments;
+
+    // Auto-select first appointment
+    if (appointments.value.length > 0 && !selectedId.value) {
+      selectedId.value = appointments.value[0].ref;
+    }
+  } catch (e) {
+    console.error('[DoctorView] Failed to fetch appointments:', e);
+    toastMessage.value = "加载预约失败";
+    setTimeout(() => toastMessage.value = "", 3000);
+  } finally {
+    loading.value = false;
+  }
+}
+
+function markDoctorDone(ref: string) {
+  toastMessage.value = `已标记 ${ref} 为完成`;
+  setTimeout(() => toastMessage.value = "", 3000);
+}
+
+function openDoctorReschedule(ref: string) {
+  toastMessage.value = `打开改约界面 ${ref}`;
+  setTimeout(() => toastMessage.value = "", 3000);
+}
+
+onMounted(() => {
+  fetchAppointments();
+});
 </script>
 
 <style scoped>

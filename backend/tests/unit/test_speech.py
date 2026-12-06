@@ -500,3 +500,38 @@ async def test_cancel_during_synthesis(deps, turn):
 
     with pytest.raises(asyncio.CancelledError):
         await worker_task
+
+
+@pytest.mark.asyncio
+async def test_sender_type_ai_default(deps, turn):
+    """AI messages are emitted with sender_type='ai'."""
+    speech = SpeechOutput(turn, deps, "yue")
+    worker_task = asyncio.create_task(speech.worker())
+
+    await speech.feed("你好，我係助手。")
+    await speech.finish()
+    await worker_task
+
+    event_type, payload = deps.outbox.events[0]
+    assert event_type == "assistant_sentence"
+    assert payload["sender_type"] == "ai"
+    # TTS audio was produced
+    assert len(deps.outbox.bytes) > 0
+
+
+@pytest.mark.asyncio
+async def test_sender_type_human_takeover(deps, turn):
+    """Human receptionist messages are emitted with sender_type='human' and still synthesize TTS audio."""
+    speech = SpeechOutput(turn, deps, "yue", human_takeover=True)
+    worker_task = asyncio.create_task(speech.worker())
+
+    await speech.feed("抱歉這週聖誕假期，無法預約了。")
+    await speech.finish()
+    await worker_task
+
+    event_type, payload = deps.outbox.events[0]
+    assert event_type == "assistant_sentence"
+    assert payload["sender_type"] == "human"
+    assert payload["display_text"] == "抱歉這週聖誕假期，無法預約了。"
+    # Human message is also spoken: audio bytes were synthesized and sent
+    assert len(deps.outbox.bytes) > 0

@@ -56,16 +56,37 @@
         </div>
       </aside>
 
-      <!-- Middle: Current Call -->
+      <!-- Middle: Tabbed Content -->
       <main class="conversation-main">
         <div class="main-header">
-          <h2>当前通话</h2>
-          <span v-if="state.phase === 'speaking'" class="ai-status">
+          <div class="tabs">
+            <button
+              :class="['tab', { active: currentView === 'call' }]"
+              @click="currentView = 'call'"
+            >
+              当前通话
+            </button>
+            <button
+              :class="['tab', { active: currentView === 'appointments' }]"
+              @click="currentView = 'appointments'"
+            >
+              今日预约
+            </button>
+            <button
+              :class="['tab', { active: currentView === 'search' }]"
+              @click="currentView = 'search'"
+            >
+              患者查询
+            </button>
+          </div>
+          <span v-if="currentView === 'call' && state.phase === 'speaking'" class="ai-status">
             <span class="dot online"></span> AI 正在回复
           </span>
         </div>
 
-        <div class="conversation-box">
+        <!-- Current Call View -->
+        <div v-show="currentView === 'call'" class="tab-content">
+          <div class="conversation-box">
           <div class="box-header">
             <span class="title">实时对话</span>
             <span class="meta">自动滚动 · Turn {{ state.currentTurn.turnNo || 0 }}</span>
@@ -127,6 +148,17 @@
             />
             <button class="btn-send" @click="sendTakeoverMessage">发送</button>
           </div>
+        </div>
+        </div>
+
+        <!-- Appointments View -->
+        <div v-show="currentView === 'appointments'" class="tab-content">
+          <AppointmentsPanel />
+        </div>
+
+        <!-- Patient Search View -->
+        <div v-show="currentView === 'search'" class="tab-content">
+          <PatientSearchPanel />
         </div>
       </main>
 
@@ -218,7 +250,7 @@
       <span class="text">{{ state.connected ? '已连接' : '未连接' }}</span>
       <span class="text muted">后端 ws://localhost:8000</span>
       <span class="text muted">Session {{ displaySessionId }}</span>
-      <span class="text muted sync-hint">同一会话 · 病人端实时同步</span>
+      <span class="text muted sync-hint">同一会话 · 患者端实时同步</span>
     </footer>
   </div>
 </template>
@@ -227,12 +259,15 @@
 import { ref, computed, onMounted, onUnmounted } from "vue";
 import { connectSession, state, getSessionId, sendText, confirmAction as confirm, cancelAction } from "../state/session";
 import audioPlayer from "../audio/player";
+import AppointmentsPanel from "../components/AppointmentsPanel.vue";
+import PatientSearchPanel from "../components/PatientSearchPanel.vue";
 
 const sessionDuration = ref(0);
 const isTakenOver = ref(false);
 const takeoverMessage = ref("");
 const activeTab = ref("Trace");
 const tabs = ["Trace", "Memory", "Sources"];
+const currentView = ref<'call' | 'appointments' | 'search'>('call');
 let durationTimer: number | null = null;
 
 const displaySessionId = computed(() => {
@@ -592,11 +627,42 @@ onUnmounted(() => {
   margin-bottom: 1.25rem;
 }
 
+.main-header .tabs {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.main-header .tab {
+  padding: 0.5rem 1rem;
+  font-size: 0.875rem;
+  font-weight: 600;
+  background: transparent;
+  color: #546e68;
+  border: none;
+  border-bottom: 2px solid transparent;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+
+.main-header .tab:hover {
+  color: #0f766e;
+}
+
+.main-header .tab.active {
+  color: #0f766e;
+  border-bottom-color: #0f766e;
+}
+
 .main-header h2 {
   font-size: 1.0625rem;
   font-weight: 750;
   color: #102a26;
   margin: 0;
+}
+
+.tab-content {
+  height: 100%;
+  overflow: hidden;
 }
 
 .ai-status {

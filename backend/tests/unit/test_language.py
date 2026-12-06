@@ -28,10 +28,28 @@ class TestDetectLang:
         """Traditional without Cantonese markers → Cantonese (HK context)."""
         assert detect_lang("這是傳統字") == "yue"
 
+    def test_traditional_script_mandarin_grammar(self):
+        """Traditional script with Mandarin grammar words → Mandarin.
+
+        Azure's zh-HK recognizer transcribes Mandarin speech in Traditional
+        characters; written Cantonese would use 講/乜/冇 instead of 說/什麼/沒有.
+        """
+        assert detect_lang("你好你知道我在說什麼嗎？") == "zh"
+        assert detect_lang("請問為什麼不可以預約") == "zh"
+        assert detect_lang("我沒有收到確認信息") == "zh"
+        assert detect_lang("是不是陳醫生") == "zh"
+
     def test_english(self):
         """English text detected."""
         assert detect_lang("hello world") == "en"
         assert detect_lang("I want to book") == "en"
+
+    def test_other_languages_answered_in_english(self):
+        """Languages the desk does not speak → English."""
+        assert detect_lang("こんにちは、予約したいです") == "en"  # Japanese (kana + Han)
+        assert detect_lang("안녕하세요") == "en"  # Korean
+        assert detect_lang("Здравствуйте") == "en"  # Russian
+        assert detect_lang("สวัสดี") == "en"  # Thai
 
     def test_no_text(self):
         """Empty or punctuation-only → None."""
@@ -105,19 +123,22 @@ class TestDecideLangs:
         user, reply, conflict = decide_langs("auto", "zh", "你好我想问一下", "en", None)
         assert user == "zh"
         assert reply == "zh"
-        assert conflict is True
+        # No conflict: heuristic now correctly returns zh for plain Chinese
+        assert conflict is False
 
     def test_short_spoken_utterance_keeps_previous_reply(self):
         """A short clip does not switch the reply language."""
         user, reply, conflict = decide_langs("auto", "zh", "好", "en", None)
         assert user == "zh"
         assert reply == "en"
-        assert conflict is True
+        # No conflict: heuristic now returns zh for ambiguous Chinese
+        assert conflict is False
 
     def test_stickiness_short_utterance(self):
         """Short utterances don't change reply language."""
         user, reply, conflict = decide_langs("auto", None, "好", "en", None)
-        assert user == "yue"  # Detected as Cantonese
+        # Heuristic now defaults to zh for ambiguous Chinese (no Cantonese markers)
+        assert user == "zh"  # Changed from yue
         assert reply == "en"  # Sticks to previous reply language
         assert conflict is False
 
@@ -130,8 +151,8 @@ class TestDecideLangs:
         assert reply == "yue"  # Switches from en to yue
 
     def test_priority_chain(self):
-        """Typed input with no ASR language: heuristic, then previous, preference, yue."""
-        # No heuristic, no ASR, no prev, no pref → yue
+        """Typed input with no ASR language: heuristic, then previous, preference, yue fallback."""
+        # No heuristic (numbers), no ASR, no prev, no pref → yue (HK context default)
         user, reply, conflict = decide_langs("auto", None, "123", None, None)
         assert user == "yue"
 
@@ -164,3 +185,46 @@ class TestDecideLangs:
     def test_short_english_still_keeps_previous_reply(self):
         user, reply, _ = decide_langs("auto", "yue", "Hello", "yue", None)
         assert (user, reply) == ("en", "yue")
+
+    def test_asr_zh_traditional_script_no_flip(self):
+        """ASR said Mandarin; Traditional script alone must not flip to Cantonese."""
+        user, reply, conflict = decide_langs(
+            "auto", "zh", "你好，我想預約醫生", None, None
+        )
+        assert (user, reply) == ("zh", "zh")
+
+    def test_asr_zh_cantonese_markers_flip(self):
+        """ASR said Mandarin but real Cantonese markers present → Cantonese."""
+        user, reply, _ = decide_langs("auto", "zh", "我想睇醫生呀", None, None)
+        assert (user, reply) == ("yue", "yue")
+
+    def test_asr_yue_mandarin_grammar_words_flip(self):
+        """ASR said Cantonese but text is Traditional-script Mandarin → Mandarin."""
+        user, reply, conflict = decide_langs(
+            "auto", "yue", "你好你知道我在說什麼嗎？", None, None
+        )
+        assert (user, reply) == ("zh", "zh")
+        assert conflict is True
+
+    def test_english_speech_after_chinese_turns_replies_english(self):
+        """Production case: English clip won by the zh-HK recognizer mid-call.
+
+        Transcript "Hello。I would like to book an appointment。" keeps the
+        recognizer's Chinese punctuation but has no CJK, so the reply is English
+        even though the previous turns were Mandarin.
+        """
+        user, reply, conflict = decide_langs(
+            "auto", "yue", "Hello。I would like to book an appointment。", "zh", None
+        )
+        assert (user, reply) == ("en", "en")
+        assert conflict is True
+
+    def test_japanese_speech_labelled_chinese_replies_english(self):
+        """Kana in the transcript means the caller is not a Chinese speaker."""
+        user, reply, _ = decide_langs("auto", "yue", "こんにちは、予約したい", None, None)
+        assert (user, reply) == ("en", "en")
+
+    def test_asr_yue_bare_greeting_no_flip(self):
+        """ASR said Cantonese; a bare neutral greeting gives no Mandarin evidence."""
+        user, reply, _ = decide_langs("auto", "yue", "你好", None, None)
+        assert (user, reply) == ("yue", "yue")

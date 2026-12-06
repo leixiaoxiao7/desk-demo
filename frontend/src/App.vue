@@ -32,7 +32,7 @@ const screens = [
   { hash: "/admin", label: "运营大盘" },
   { hash: "/doctor", label: "医生" },
   { hash: "/reception", label: "前台" },
-  { hash: "/patient", label: "病人" },
+  { hash: "/patient", label: "患者" },
   { hash: "/desk", label: "语音通话" },
   { hash: "/staff", label: "员工总览" },
   { hash: "/eval", label: "评测" },

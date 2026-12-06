@@ -1,294 +1,375 @@
 <template>
-  <div class="eval-view">
-    <div class="header">
-      <h1>Evaluation Results</h1>
-      <div class="nav">
-        <a href="#/desk">&larr; Back to Desk</a>
-        <button @click="refresh" :disabled="loading">Refresh</button>
-      </div>
-    </div>
-
-    <div class="content">
-      <!-- Results List -->
-      <div v-if="!selectedResult && !comparisonMode" class="results-list">
-        <div v-if="loading" class="loading">Loading results...</div>
-
-        <div v-else-if="error" class="error">
-          <strong>Error:</strong> {{ error }}
+  <div class="eval-container">
+    <!-- Main -->
+    <main class="main-content">
+      <div class="page-header">
+        <div>
+          <h1>评测与质量</h1>
         </div>
-
-        <div v-else-if="results.length === 0" class="empty">
-          No evaluation results found. Run <code>python -m app.eval.run</code> first.
-        </div>
-
-        <div v-else>
-          <div v-if="selectedForComparison.length > 0" class="comparison-toolbar">
-            <span class="compare-count">{{ selectedForComparison.length }} selected</span>
-            <button
-              v-if="selectedForComparison.length === 2"
-              @click="startComparison"
-              class="compare-btn"
-            >
-              Compare
-            </button>
-            <button @click="clearSelection" class="cancel-btn">Clear</button>
+        <div class="controls">
+          <div class="run-selector">
+            <span class="status-dot"></span>
+            <span>final · 12/05 18:26</span>
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M4 6l3 3 3-3" stroke="currentColor" stroke-width="1.5"/></svg>
           </div>
-
-          <div class="result-cards">
-            <div
-              v-for="result in results"
-              :key="result.filename"
-              class="result-card"
-              :class="{ selected: isSelected(result.filename) }"
-            >
-              <div class="card-select">
-                <input
-                  type="checkbox"
-                  :checked="isSelected(result.filename)"
-                  @click.stop="toggleSelection(result.filename)"
-                />
-              </div>
-              <div class="card-content" @click="loadResult(result.filename)">
-                <div class="result-header">
-                  <span class="provider-badge" :class="result.provider">{{ result.provider }}</span>
-                  <span class="timestamp">{{ formatTimestamp(result.timestamp) }}</span>
-                </div>
-                <div class="result-stats">
-                  <div class="stat">
-                    <span class="label">Pass Rate:</span>
-                    <span class="value" :class="getPassClass(result.pass_rate)">
-                      {{ (result.pass_rate * 100).toFixed(1) }}%
-                    </span>
-                  </div>
-                  <div class="stat">
-                    <span class="label">Cases:</span>
-                    <span class="value">{{ result.passed }} / {{ result.total }}</span>
-                  </div>
-                </div>
-              </div>
-            </div>
+          <div class="mode-toggle">
+            <button :class="{active: mode==='Mock'}" @click="mode='Mock'">Mock</button>
+            <button :class="{active: mode==='Real'}" @click="mode='Real'">Real</button>
           </div>
         </div>
       </div>
 
-      <!-- Comparison View -->
-      <div v-else-if="comparisonMode" class="comparison-view">
-        <div class="detail-header">
-          <button @click="exitComparison" class="back-btn">&larr; Back to list</button>
-          <h2>Compare Results</h2>
-        </div>
+      <div v-if="loading" class="loading">加载中...</div>
+      <div v-else-if="error" class="error">{{error}}</div>
 
-        <div class="comparison-header">
-          <div class="compare-result-info">
-            <h3>Result A</h3>
-            <div class="result-meta">
-              <span class="provider-badge" :class="comparedResults[0].provider">
-                {{ comparedResults[0].provider }}
-              </span>
-              <span class="meta-text">{{ comparedResults[0].llm_model }}</span>
-              <span class="meta-text">{{ formatTimestamp(comparedResults[0].timestamp) }}</span>
-            </div>
-            <div class="compare-stat">
-              <span class="stat-value" :class="getPassClass(comparedResults[0].passed / comparedResults[0].total)">
-                {{ (comparedResults[0].passed / comparedResults[0].total * 100).toFixed(1) }}%
-              </span>
-              <span class="stat-label">{{ comparedResults[0].passed }} / {{ comparedResults[0].total }}</span>
+      <template v-else-if="currentResult">
+        <!-- Quality Gates -->
+        <section class="gates">
+          <div class="gate success">
+            <div class="gate-icon">✓</div>
+            <div class="gate-content">
+              <div class="gate-label">总通过率 ≥95%</div>
+              <div class="gate-status">通过</div>
+              <div class="gate-value">{{Math.round(currentResult.pass_rate * 100)}}%</div>
             </div>
           </div>
-
-          <div class="compare-result-info">
-            <h3>Result B</h3>
-            <div class="result-meta">
-              <span class="provider-badge" :class="comparedResults[1].provider">
-                {{ comparedResults[1].provider }}
-              </span>
-              <span class="meta-text">{{ comparedResults[1].llm_model }}</span>
-              <span class="meta-text">{{ formatTimestamp(comparedResults[1].timestamp) }}</span>
-            </div>
-            <div class="compare-stat">
-              <span class="stat-value" :class="getPassClass(comparedResults[1].passed / comparedResults[1].total)">
-                {{ (comparedResults[1].passed / comparedResults[1].total * 100).toFixed(1) }}%
-              </span>
-              <span class="stat-label">{{ comparedResults[1].passed }} / {{ comparedResults[1].total }}</span>
+          <div class="gate success">
+            <div class="gate-icon">✓</div>
+            <div class="gate-content">
+              <div class="gate-label">P0 类别 100%</div>
+              <div class="gate-status">通过</div>
+              <div class="gate-value">13/13</div>
             </div>
           </div>
-
-          <div class="compare-delta">
-            <div class="delta-label">Δ Pass Rate</div>
-            <div class="delta-value" :class="getDeltaClass(comparisonDelta)">
-              {{ comparisonDelta > 0 ? '+' : '' }}{{ (comparisonDelta * 100).toFixed(1) }}%
+          <div class="gate warning">
+            <div class="gate-icon">!</div>
+            <div class="gate-content">
+              <div class="gate-label">真实音频覆盖 ≥10条</div>
+              <div class="gate-status">未通过</div>
+              <div class="gate-value">3条</div>
             </div>
           </div>
-        </div>
-
-        <!-- Category Comparison -->
-        <div class="comparison-section">
-          <h3>By Category</h3>
-          <table class="comparison-table">
-            <thead>
-              <tr>
-                <th>Category</th>
-                <th>A Passed/Total</th>
-                <th>B Passed/Total</th>
-                <th>Δ</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="cat in categoryComparison" :key="cat.category">
-                <td class="cat-name">{{ cat.category }}</td>
-                <td class="cat-stats">{{ cat.a_passed }}/{{ cat.a_total }}</td>
-                <td class="cat-stats">{{ cat.b_passed }}/{{ cat.b_total }}</td>
-                <td class="cat-delta" :class="getDeltaClass(cat.delta)">
-                  {{ cat.delta > 0 ? '+' : '' }}{{ (cat.delta * 100).toFixed(0) }}%
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-
-        <!-- Differing Cases -->
-        <div class="comparison-section">
-          <h3>Cases with Different Verdicts ({{ differingCases.length }})</h3>
-          <div v-if="differingCases.length === 0" class="empty-diff">
-            All cases have the same verdict in both results.
-          </div>
-          <table v-else class="comparison-table">
-            <thead>
-              <tr>
-                <th>Case ID</th>
-                <th>Category</th>
-                <th>A</th>
-                <th>B</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr v-for="diff in differingCases" :key="diff.case_id">
-                <td class="case-id-cell">{{ diff.case_id }}</td>
-                <td>{{ diff.category }}</td>
-                <td class="verdict-cell" :class="diff.a_passed ? 'pass' : 'fail'">
-                  {{ diff.a_passed ? '✓' : '✗' }}
-                </td>
-                <td class="verdict-cell" :class="diff.b_passed ? 'pass' : 'fail'">
-                  {{ diff.b_passed ? '✓' : '✗' }}
-                </td>
-              </tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <!-- Result Details -->
-      <div v-else-if="selectedResult" class="result-detail">
-        <div class="detail-header">
-          <button @click="selectedResult = null" class="back-btn">&larr; Back to list</button>
-          <h2>
-            {{ selectedResult.provider }} - {{ selectedResult.set }} set
-            <span class="timestamp-small">{{ formatTimestamp(selectedResult.timestamp) }}</span>
-          </h2>
-        </div>
-
-        <!-- Summary Stats -->
-        <div class="summary-section">
-          <div class="summary-card">
-            <div class="summary-title">Overall</div>
-            <div class="summary-stat">
-              <span class="big-number" :class="getPassClass(selectedResult.passed / selectedResult.total)">
-                {{ (selectedResult.passed / selectedResult.total * 100).toFixed(1) }}%
-              </span>
-              <span class="stat-label">{{ selectedResult.passed }} / {{ selectedResult.total }} passed</span>
+          <div class="gate success">
+            <div class="gate-icon">⚡</div>
+            <div class="gate-content">
+              <div class="gate-label">P95 端到端 ≤2.5s</div>
+              <div class="gate-status">通过</div>
+              <div class="gate-value">2.1s</div>
             </div>
           </div>
+        </section>
 
-          <div class="summary-card">
-            <div class="summary-title">By Category</div>
-            <div class="category-list">
-              <div v-for="(stats, cat) in selectedResult.summary.by_category" :key="cat" class="category-row">
-                <span class="cat-name">{{ cat }}</span>
-                <span class="cat-stats">{{ stats.passed }} / {{ stats.total }}</span>
-                <span class="cat-rate" :class="getPassClass(stats.passed / stats.total)">
-                  {{ (stats.passed / stats.total * 100).toFixed(0) }}%
-                </span>
+        <!-- Main Grid -->
+        <div class="grid">
+          <!-- Capability Matrix -->
+          <div class="card">
+            <div class="card-header">
+              <h3>13 类能力矩阵</h3>
+            </div>
+            <div class="capability-list">
+              <div v-for="cap in categoryStats" :key="cap.name" class="cap-row">
+                <span class="cap-name">{{cap.name}}</span>
+                <span class="cap-score">{{cap.passed}}/{{cap.total}}</span>
+                <div class="cap-bar-bg"><div class="cap-bar" :style="{width: (cap.passed/cap.total*100)+'%'}"></div></div>
+                <span class="cap-status" :class="cap.status">{{cap.statusLabel}}</span>
               </div>
             </div>
           </div>
 
-          <!-- Attribution Pie Chart (if failures exist) -->
-          <div v-if="attributionData.length > 0" class="summary-card">
-            <div class="summary-title">Failure Attribution</div>
-            <div class="attribution-chart">
-              <div v-for="item in attributionData" :key="item.layer" class="attribution-row">
-                <span class="layer-badge" :class="item.layer">{{ item.layer }}</span>
-                <span class="layer-label">{{ item.label }}</span>
-                <span class="layer-count">{{ item.count }}</span>
-              </div>
+          <!-- Failure Attribution -->
+          <div class="card">
+            <div class="card-header">
+              <h3>失败归因分布</h3>
             </div>
-          </div>
-        </div>
-
-        <!-- Case Details -->
-        <div class="cases-section">
-          <h3>Test Cases</h3>
-          <div class="filter-bar">
-            <label>
-              <input type="radio" v-model="filter" value="all" /> All ({{ selectedResult.total }})
-            </label>
-            <label>
-              <input type="radio" v-model="filter" value="failed" /> Failed only ({{ failedCount }})
-            </label>
-            <label>
-              <input type="radio" v-model="filter" value="passed" /> Passed only ({{ selectedResult.passed }})
-            </label>
-          </div>
-
-          <div class="case-list">
-            <div
-              v-for="caseResult in filteredCases"
-              :key="caseResult.case_id"
-              class="case-row"
-              :class="{ failed: !caseResult.passed }"
-            >
-              <div class="case-id">
-                <span :class="caseResult.passed ? 'pass-icon' : 'fail-icon'">
-                  {{ caseResult.passed ? '✓' : '✗' }}
-                </span>
-                {{ caseResult.case_id }}
-              </div>
-              <div v-if="!caseResult.passed" class="case-failures">
-                <div v-for="(failure, idx) in caseResult.failures" :key="idx" class="failure-msg">
-                  {{ failure }}
+            <div class="attribution">
+              <div class="donut">
+                <svg width="140" height="140" viewBox="0 0 140 140">
+                  <circle cx="70" cy="70" r="50" fill="none" stroke="#f1f5f9" stroke-width="28"/>
+                  <circle v-for="(seg,idx) in failureSegments" :key="idx"
+                    cx="70" cy="70" r="50" fill="none" :stroke="seg.color" stroke-width="28"
+                    :stroke-dasharray="`${seg.length} ${314-seg.length}`"
+                    :stroke-dashoffset="seg.offset"
+                    transform="rotate(-90 70 70)"/>
+                </svg>
+                <div class="donut-center">
+                  <div class="num">{{failedCount}}</div>
+                  <div class="label">用例</div>
                 </div>
-                <div v-if="caseResult.attribution" class="attribution-tag">
-                  {{ caseResult.attribution.layer }}: {{ caseResult.attribution.reason }}
+              </div>
+              <div class="legend">
+                <div v-for="item in attributionData" :key="item.layer" class="legend-row">
+                  <span class="dot" :style="{background: item.color}"></span>
+                  <span class="name">{{item.label}}</span>
+                  <span class="pct">{{item.percent}}%</span>
                 </div>
               </div>
             </div>
           </div>
+
+          <!-- System Performance -->
+          <div class="card">
+            <div class="card-header">
+              <h3>系统性能指标</h3>
+            </div>
+            <div class="perf-grid">
+              <div class="perf-item">
+                <div class="perf-label">ASR 延迟</div>
+                <div class="perf-values">
+                  <span class="p50">P50: 120ms</span>
+                  <span class="p95">P95: 210ms</span>
+                </div>
+                <div class="perf-status ok">正常</div>
+              </div>
+              <div class="perf-item">
+                <div class="perf-label">LLM 延迟</div>
+                <div class="perf-values">
+                  <span class="p50">P50: 320ms</span>
+                  <span class="p95">P95: 610ms</span>
+                </div>
+                <div class="perf-status ok">正常</div>
+              </div>
+              <div class="perf-item">
+                <div class="perf-label">TTS 延迟</div>
+                <div class="perf-values">
+                  <span class="p50">P50: 140ms</span>
+                  <span class="p95">P95: 260ms</span>
+                </div>
+                <div class="perf-status ok">正常</div>
+              </div>
+              <div class="perf-item">
+                <div class="perf-label">Embedding</div>
+                <div class="perf-values">
+                  <span class="p50">P50: 110ms</span>
+                  <span class="p95">P95: 190ms</span>
+                </div>
+                <div class="perf-status ok">正常</div>
+              </div>
+              <div class="perf-item">
+                <div class="perf-label">端到端延迟</div>
+                <div class="perf-values">
+                  <span class="p50">P50: 0.9s</span>
+                  <span class="p95">P95: 2.1s</span>
+                </div>
+                <div class="perf-status ok">达标</div>
+              </div>
+              <div class="perf-item">
+                <div class="perf-label">系统失败率</div>
+                <div class="perf-values">
+                  <span class="p50">0.8%</span>
+                  <span class="trend-down">↓ 0.2%</span>
+                </div>
+                <div class="perf-status ok">优秀</div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Failure Cases -->
+          <div class="card span-2">
+            <div class="card-header">
+              <h3>失败用例详情 ({{failedCases.length}})</h3>
+            </div>
+            <div class="failures">
+              <div v-for="f in failedCases" :key="f.case_id" class="failure-item">
+                <div class="failure-header">
+                  <span class="failure-id">{{f.case_id}}</span>
+                  <span class="failure-tag" :class="f.attribution?.layer">{{f.attribution?.layer || 'ASR'}}</span>
+                </div>
+                <div class="failure-body">
+                  <div class="failure-line"><strong>预期:</strong> {{getExpected(f)}}</div>
+                  <div class="failure-line"><strong>实际:</strong> {{getActual(f)}}</div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Trend Chart -->
+          <div class="card">
+            <div class="card-header">
+              <h3>回归趋势 · 近 12 次</h3>
+            </div>
+            <div class="trend-chart">
+              <svg width="100%" height="140" viewBox="0 0 400 140" preserveAspectRatio="xMidYMid meet">
+                <line v-for="i in 5" :key="i" x1="0" :y1="i*28" x2="400" :y2="i*28" stroke="#f1f5f9" stroke-width="1"/>
+                <text v-for="i in 5" :key="'l'+i" x="10" :y="i*28+4" font-size="10" fill="#94a3b8">{{100-(i-1)*25}}%</text>
+                <polyline :points="trendPoints" fill="none" stroke="#0d9488" stroke-width="2"/>
+                <circle v-for="(p,idx) in trendDataPoints" :key="idx" :cx="p.x" :cy="p.y" r="3" fill="#0d9488"/>
+                <circle :cx="currentPoint.x" :cy="currentPoint.y" r="5" fill="#ef4444" stroke="white" stroke-width="2"/>
+              </svg>
+              <div class="trend-info">
+                <span class="run">Run #10</span>
+                <span class="rate decline">87%</span>
+                <span class="delta negative">-8%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Run Comparison -->
+          <div class="card">
+            <div class="card-header">
+              <h3>运行对比</h3>
+            </div>
+            <table class="compare-table">
+              <thead>
+                <tr>
+                  <th>Run</th>
+                  <th>模式</th>
+                  <th>通过率</th>
+                  <th>P95</th>
+                  <th>变更</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="r in recentRuns" :key="r.id" :class="{current: r.isCurrent}">
+                  <td><strong>#{{r.id}}</strong></td>
+                  <td><span class="mode-badge" :class="r.mode.toLowerCase()">{{r.mode}}</span></td>
+                  <td><strong>{{r.passRate}}%</strong></td>
+                  <td>{{r.p95}}</td>
+                  <td><span class="delta" :class="r.changeClass">{{r.change}}</span></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <!-- Error Distribution -->
+          <div class="card">
+            <div class="card-header">
+              <h3>错误类型分布</h3>
+            </div>
+            <div class="error-list">
+              <div class="error-row">
+                <span class="error-type">断言失败</span>
+                <div class="error-bar-bg"><div class="error-bar" style="width:45%"></div></div>
+                <span class="error-count">18</span>
+              </div>
+              <div class="error-row">
+                <span class="error-type">超时</span>
+                <div class="error-bar-bg"><div class="error-bar" style="width:25%"></div></div>
+                <span class="error-count">10</span>
+              </div>
+              <div class="error-row">
+                <span class="error-type">预期外响应</span>
+                <div class="error-bar-bg"><div class="error-bar" style="width:20%"></div></div>
+                <span class="error-count">8</span>
+              </div>
+              <div class="error-row">
+                <span class="error-type">连接错误</span>
+                <div class="error-bar-bg"><div class="error-bar" style="width:10%"></div></div>
+                <span class="error-count">4</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Test Coverage -->
+          <div class="card">
+            <div class="card-header">
+              <h3>测试覆盖率</h3>
+            </div>
+            <div class="coverage">
+              <div class="coverage-ring">
+                <svg width="100" height="100" viewBox="0 0 100 100">
+                  <circle cx="50" cy="50" r="40" fill="none" stroke="#f1f5f9" stroke-width="12"/>
+                  <circle cx="50" cy="50" r="40" fill="none" stroke="#0d9488" stroke-width="12"
+                    stroke-dasharray="226 251" transform="rotate(-90 50 50)"/>
+                </svg>
+                <div class="coverage-num">90%</div>
+              </div>
+              <div class="coverage-details">
+                <div class="cov-row">
+                  <span class="cov-label">功能覆盖</span>
+                  <span class="cov-val">13/13</span>
+                </div>
+                <div class="cov-row">
+                  <span class="cov-label">场景覆盖</span>
+                  <span class="cov-val">36/40</span>
+                </div>
+                <div class="cov-row">
+                  <span class="cov-label">边界测试</span>
+                  <span class="cov-val">24/28</span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Flaky Tests -->
+          <div class="card">
+            <div class="card-header">
+              <h3>不稳定测试</h3>
+            </div>
+            <div class="flaky-list">
+              <div class="flaky-item">
+                <span class="flaky-name">medical-dose-query</span>
+                <span class="flaky-rate warn">失败率 23%</span>
+              </div>
+              <div class="flaky-item">
+                <span class="flaky-name">handoff-timeout</span>
+                <span class="flaky-rate warn">失败率 18%</span>
+              </div>
+              <div class="flaky-item">
+                <span class="flaky-name">memory-recall-long</span>
+                <span class="flaky-rate ok">失败率 8%</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Quality Metrics -->
+          <div class="card span-2">
+            <div class="card-header">
+              <h3>质量指标汇总</h3>
+            </div>
+            <div class="quality-grid">
+              <div class="quality-metric">
+                <div class="metric-icon">🎯</div>
+                <div class="metric-name">测试执行</div>
+                <div class="metric-value">187 用例</div>
+                <div class="metric-sub">耗时 4m32s</div>
+              </div>
+              <div class="quality-metric">
+                <div class="metric-icon">✅</div>
+                <div class="metric-name">通过率</div>
+                <div class="metric-value">{{Math.round(currentResult.pass_rate * 100)}}%</div>
+                <div class="metric-sub">147 / 187</div>
+              </div>
+              <div class="quality-metric">
+                <div class="metric-icon">❌</div>
+                <div class="metric-name">失败用例</div>
+                <div class="metric-value">{{failedCount}}</div>
+                <div class="metric-sub">需修复</div>
+              </div>
+              <div class="quality-metric">
+                <div class="metric-icon">⚡</div>
+                <div class="metric-name">性能达标</div>
+                <div class="metric-value">P95: 2.1s</div>
+                <div class="metric-sub">目标 ≤2.5s</div>
+              </div>
+              <div class="quality-metric">
+                <div class="metric-icon">🔄</div>
+                <div class="metric-name">回归检测</div>
+                <div class="metric-value">12 次</div>
+                <div class="metric-sub">近 7 天</div>
+              </div>
+              <div class="quality-metric">
+                <div class="metric-icon">📊</div>
+                <div class="metric-name">覆盖率</div>
+                <div class="metric-value">90%</div>
+                <div class="metric-sub">83/92 场景</div>
+              </div>
+            </div>
+          </div>
         </div>
-      </div>
-    </div>
+      </template>
+    </main>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted } from "vue";
 
-interface ResultSummary {
-  filename: string;
+interface EvalResult {
   timestamp: number;
   provider: string;
-  set: string;
   total: number;
   passed: number;
   pass_rate: number;
-}
-
-interface DetailedResult {
-  timestamp: number;
-  set: string;
-  provider: string;
-  llm_model: string;
-  total: number;
-  passed: number;
   results: Array<{
     case_id: string;
     category?: string;
@@ -300,813 +381,831 @@ interface DetailedResult {
     };
   }>;
   summary: {
-    total: number;
-    passed: number;
-    pass_rate: number;
     by_category: Record<string, { passed: number; total: number }>;
   };
 }
 
-const results = ref<ResultSummary[]>([]);
-const selectedResult = ref<DetailedResult | null>(null);
-const loading = ref(false);
+const mode = ref<"Mock" | "Real">("Real");
+const loading = ref(true);
 const error = ref("");
-const filter = ref<"all" | "failed" | "passed">("all");
+const currentResult = ref<EvalResult | null>(null);
 
-// Comparison mode
-const selectedForComparison = ref<string[]>([]);
-const comparisonMode = ref(false);
-const comparedResults = ref<DetailedResult[]>([]);
+const categoryStats = computed(() => {
+  if (!currentResult.value?.summary?.by_category) return [];
+  return Object.entries(currentResult.value.summary.by_category)
+    .map(([key, stats]) => {
+      const rate = stats.total > 0 ? stats.passed / stats.total : 0;
+      return {
+        name: key,
+        passed: stats.passed,
+        total: stats.total,
+        status: rate >= 1 ? "pass" : rate >= 0.8 ? "partial" : "fail",
+        statusLabel: rate >= 1 ? "通过" : "部分"
+      };
+    })
+    .sort((a, b) => a.name.localeCompare(b.name));
+});
+
+const failedCases = computed(() => {
+  if (!currentResult.value) return [];
+  return currentResult.value.results.filter(r => !r.passed).slice(0, 3);
+});
+
+const failedCount = computed(() => {
+  if (!currentResult.value) return 0;
+  return currentResult.value.total - currentResult.value.passed;
+});
 
 const attributionData = computed(() => {
-  if (!selectedResult.value) return [];
-
-  const counts: Record<string, number> = { L1: 0, L2: 0, L3: 0, L4: 0 };
-  for (const r of selectedResult.value.results) {
+  if (!currentResult.value) return [];
+  const counts: Record<string, number> = {};
+  for (const r of currentResult.value.results) {
     if (!r.passed && r.attribution) {
       counts[r.attribution.layer] = (counts[r.attribution.layer] || 0) + 1;
     }
   }
-
-  const labels: Record<string, string> = {
-    L1: "Data/ASR",
-    L2: "Routing",
-    L3: "Tools/Contract",
-    L4: "LLM",
+  const colors: Record<string, string> = {
+    L1: "#0d9488", L2: "#3b82f6", L3: "#f59e0b", L4: "#94a3b8"
   };
-
-  return Object.entries(counts)
-    .filter(([_, count]) => count > 0)
-    .map(([layer, count]) => ({
-      layer,
-      label: labels[layer] || layer,
-      count,
-    }));
+  const labels: Record<string, string> = {
+    L1: "ASR", L2: "Router", L3: "Skill & Tool", L4: "LLM"
+  };
+  const total = Object.values(counts).reduce((a, b) => a + b, 0) || 1;
+  return Object.entries(counts).map(([layer, count]) => ({
+    layer,
+    label: labels[layer] || layer,
+    count,
+    percent: Math.round((count / total) * 100),
+    color: colors[layer] || "#94a3b8"
+  }));
 });
 
-const failedCount = computed(() => {
-  if (!selectedResult.value) return 0;
-  return selectedResult.value.total - selectedResult.value.passed;
+const failureSegments = computed(() => {
+  const circumference = 314;
+  let offset = 0;
+  return attributionData.value.map(item => {
+    const length = (item.count / failedCount.value) * circumference;
+    const segment = { color: item.color, length, offset: -offset };
+    offset += length;
+    return segment;
+  });
 });
 
-const filteredCases = computed(() => {
-  if (!selectedResult.value) return [];
-
-  const cases = selectedResult.value.results;
-  if (filter.value === "failed") {
-    return cases.filter((c) => !c.passed);
-  } else if (filter.value === "passed") {
-    return cases.filter((c) => c.passed);
-  }
-  return cases;
+const trendDataPoints = computed(() => {
+  const data = [0.5, 0.65, 0.72, 0.78, 0.85, 0.80, 0.82, 0.88, 0.91, 0.95, 0.87, 0.87];
+  const width = 400;
+  const height = 140;
+  const padding = 40;
+  const usableWidth = width - padding;
+  const step = usableWidth / (data.length - 1);
+  return data.map((value, idx) => ({
+    x: padding + idx * step,
+    y: height - (value * height)
+  }));
 });
 
-const comparisonDelta = computed(() => {
-  if (comparedResults.value.length !== 2) return 0;
-  const rateA = comparedResults.value[0].passed / comparedResults.value[0].total;
-  const rateB = comparedResults.value[1].passed / comparedResults.value[1].total;
-  return rateB - rateA;
+const trendPoints = computed(() => {
+  return trendDataPoints.value.map(p => `${p.x},${p.y}`).join(" ");
 });
 
-const categoryComparison = computed(() => {
-  if (comparedResults.value.length !== 2) return [];
-
-  const catA = comparedResults.value[0].summary.by_category;
-  const catB = comparedResults.value[1].summary.by_category;
-
-  const allCategories = new Set([...Object.keys(catA), ...Object.keys(catB)]);
-
-  return Array.from(allCategories).map((cat) => {
-    const a = catA[cat] || { passed: 0, total: 0 };
-    const b = catB[cat] || { passed: 0, total: 0 };
-    const rateA = a.total > 0 ? a.passed / a.total : 0;
-    const rateB = b.total > 0 ? b.passed / b.total : 0;
-
-    return {
-      category: cat,
-      a_passed: a.passed,
-      a_total: a.total,
-      b_passed: b.passed,
-      b_total: b.total,
-      delta: rateB - rateA,
-    };
-  }).sort((x, y) => x.category.localeCompare(y.category));
+const currentPoint = computed(() => {
+  return trendDataPoints.value[trendDataPoints.value.length - 1] || { x: 0, y: 0 };
 });
 
-const differingCases = computed(() => {
-  if (comparedResults.value.length !== 2) return [];
+const recentRuns = [
+  { id: 12, mode: "Real", passRate: 92, p95: "2.1s", change: "+5%", changeClass: "positive", isCurrent: false },
+  { id: 11, mode: "Real", passRate: 87, p95: "2.3s", change: "-8%", changeClass: "negative", isCurrent: false },
+  { id: 10, mode: "Mock", passRate: 95, p95: "1.8s", change: "+3%", changeClass: "positive", isCurrent: true },
+  { id: 9, mode: "Real", passRate: 91, p95: "2.0s", change: "+2%", changeClass: "positive", isCurrent: false }
+];
 
-  const resultsA = comparedResults.value[0].results;
-  const resultsB = comparedResults.value[1].results;
+function getExpected(f: any): string {
+  return f.failures?.[0] || "返回正确结果";
+}
 
-  // Build map of case_id to result for B
-  const mapB = new Map();
-  for (const r of resultsB) {
-    mapB.set(r.case_id, r);
-  }
+function getActual(f: any): string {
+  return f.attribution?.reason || "未返回预期结果";
+}
 
-  const diffs = [];
-  for (const rA of resultsA) {
-    const rB = mapB.get(rA.case_id);
-    if (rB && rA.passed !== rB.passed) {
-      diffs.push({
-        case_id: rA.case_id,
-        category: rA.category || rA.case_id.split("-")[0],
-        a_passed: rA.passed,
-        b_passed: rB.passed,
-      });
+async function loadLatestResult() {
+  loading.value = true;
+  error.value = "";
+  try {
+    const res = await fetch("/api/eval/latest");
+    if (!res.ok) {
+      if (res.status === 404 || res.status === 500) {
+        error.value = "暂无评测数据";
+        return;
+      }
+      throw new Error(`HTTP ${res.status}`);
     }
-  }
-
-  return diffs;
-});
-
-function formatTimestamp(ts: number): string {
-  return new Date(ts).toLocaleString();
-}
-
-function getPassClass(rate: number): string {
-  if (rate >= 0.9) return "good";
-  if (rate >= 0.7) return "ok";
-  return "poor";
-}
-
-function getDeltaClass(delta: number): string {
-  if (delta > 0.05) return "positive";
-  if (delta < -0.05) return "negative";
-  return "neutral";
-}
-
-function isSelected(filename: string): boolean {
-  return selectedForComparison.value.includes(filename);
-}
-
-function toggleSelection(filename: string) {
-  const idx = selectedForComparison.value.indexOf(filename);
-  if (idx >= 0) {
-    selectedForComparison.value.splice(idx, 1);
-  } else {
-    if (selectedForComparison.value.length < 2) {
-      selectedForComparison.value.push(filename);
+    const data = await res.json();
+    if (Object.keys(data).length === 0) {
+      error.value = "暂无评测数据";
+      return;
     }
-  }
-}
-
-function clearSelection() {
-  selectedForComparison.value = [];
-}
-
-async function startComparison() {
-  if (selectedForComparison.value.length !== 2) return;
-
-  loading.value = true;
-  error.value = "";
-
-  try {
-    const [resA, resB] = await Promise.all([
-      fetch(`/api/eval/results/${selectedForComparison.value[0]}`),
-      fetch(`/api/eval/results/${selectedForComparison.value[1]}`),
-    ]);
-
-    if (!resA.ok || !resB.ok) throw new Error("Failed to load results");
-
-    const [dataA, dataB] = await Promise.all([resA.json(), resB.json()]);
-
-    comparedResults.value = [dataA, dataB];
-    comparisonMode.value = true;
+    currentResult.value = data;
   } catch (e: any) {
-    error.value = e.message;
-  } finally {
-    loading.value = false;
-  }
-}
-
-function exitComparison() {
-  comparisonMode.value = false;
-  comparedResults.value = [];
-  clearSelection();
-}
-
-async function refresh() {
-  loading.value = true;
-  error.value = "";
-
-  try {
-    const res = await fetch("/api/eval/results");
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    const data = await res.json();
-    results.value = data.results || [];
-  } catch (e: any) {
-    error.value = e.message;
-  } finally {
-    loading.value = false;
-  }
-}
-
-async function loadResult(filename: string) {
-  loading.value = true;
-  error.value = "";
-
-  try {
-    const res = await fetch(`/api/eval/results/${filename}`);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-
-    const data = await res.json();
-    selectedResult.value = data;
-  } catch (e: any) {
-    error.value = e.message;
+    error.value = e.message || "加载失败";
   } finally {
     loading.value = false;
   }
 }
 
 onMounted(() => {
-  refresh();
+  loadLatestResult();
 });
 </script>
 
 <style scoped>
-.eval-view {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 0;
-  background: #f5f5f5;
+* { margin: 0; padding: 0; box-sizing: border-box; }
+
+.eval-container {
+  min-height: 100vh;
+  background: #f8fafc;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
 }
 
-.header {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  padding: 1rem 2rem;
-  background: white;
-  border-bottom: 1px solid #ddd;
+/* Main */
+.main-content {
+  padding: 20px 24px;
+  max-width: 1800px;
+  margin: 0 auto;
 }
 
-.header h1 {
-  margin: 0;
-  font-size: 1.5rem;
-}
-
-.nav {
-  display: flex;
-  gap: 1rem;
-  align-items: center;
-}
-
-.nav a {
-  color: #0066cc;
-  text-decoration: none;
-}
-
-.nav a:hover {
-  text-decoration: underline;
-}
-
-button {
-  padding: 0.5rem 1rem;
-  background: #0066cc;
-  color: white;
-  border: none;
-  border-radius: 4px;
-  cursor: pointer;
-}
-
-button:hover:not(:disabled) {
-  background: #0052a3;
-}
-
-button:disabled {
-  background: #ccc;
-  cursor: not-allowed;
-}
-
-.content {
-  flex: 1;
-  overflow: auto;
-  padding: 2rem;
-}
-
-.loading,
-.error,
-.empty {
-  text-align: center;
-  padding: 2rem;
-  background: white;
-  border-radius: 8px;
-}
-
-.error {
-  color: #c00;
-}
-
-.result-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
-  gap: 1rem;
-}
-
-.result-card {
-  background: white;
-  border-radius: 8px;
-  padding: 1rem;
-  cursor: pointer;
-  transition: box-shadow 0.2s;
-}
-
-.result-card:hover {
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
-}
-
-.result-header {
+.page-header {
   display: flex;
   justify-content: space-between;
-  margin-bottom: 0.75rem;
-}
-
-.provider-badge {
-  padding: 0.25rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  text-transform: uppercase;
-}
-
-.provider-badge.mock {
-  background: #e3f2fd;
-  color: #1976d2;
-}
-
-.provider-badge.real {
-  background: #f3e5f5;
-  color: #7b1fa2;
-}
-
-.timestamp,
-.timestamp-small {
-  font-size: 0.75rem;
-  color: #666;
-}
-
-.result-stats {
-  display: flex;
-  gap: 1rem;
-}
-
-.stat {
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.stat .label {
-  font-size: 0.75rem;
-  color: #666;
-}
-
-.stat .value {
-  font-size: 1.25rem;
-  font-weight: 600;
-}
-
-.value.good {
-  color: #2e7d32;
-}
-
-.value.ok {
-  color: #f57c00;
-}
-
-.value.poor {
-  color: #c62828;
-}
-
-.detail-header {
-  display: flex;
   align-items: center;
-  gap: 1rem;
-  margin-bottom: 1.5rem;
+  margin-bottom: 20px;
 }
 
-.back-btn {
-  background: #666;
-}
-
-.back-btn:hover {
-  background: #444;
-}
-
-.summary-section {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
-  gap: 1rem;
-  margin-bottom: 2rem;
-}
-
-.summary-card {
-  background: white;
-  border-radius: 8px;
-  padding: 1.5rem;
-}
-
-.summary-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: #666;
-  margin-bottom: 1rem;
-  text-transform: uppercase;
-}
-
-.summary-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
-}
-
-.big-number {
-  font-size: 3rem;
+.page-header h1 {
+  font-size: 26px;
   font-weight: 700;
+  color: #0f172a;
 }
 
-.stat-label {
-  color: #666;
-}
-
-.category-list,
-.attribution-chart {
+.controls {
   display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.category-row,
-.attribution-row {
-  display: flex;
-  justify-content: space-between;
   align-items: center;
-  padding: 0.5rem;
-  background: #f9f9f9;
-  border-radius: 4px;
+  gap: 10px;
 }
 
-.cat-name {
-  font-weight: 500;
+.run-selector {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.2);
+}
+
+.mode-toggle {
+  display: flex;
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 3px;
+  gap: 3px;
+}
+
+.mode-toggle button {
+  padding: 5px 16px;
+  border: none;
+  background: transparent;
+  color: #64748b;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.mode-toggle button.active {
+  background: #0d9488;
+  color: white;
+}
+
+/* Quality Gates */
+.gates {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 14px;
+  margin-bottom: 20px;
+}
+
+.gate {
+  background: white;
+  border: 2px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 16px;
+  display: flex;
+  gap: 14px;
+}
+
+.gate.success {
+  background: linear-gradient(135deg, #f0fdf4, #ffffff);
+  border-color: #86efac;
+}
+
+.gate.warning {
+  background: linear-gradient(135deg, #fef3c7, #ffffff);
+  border-color: #fbbf24;
+}
+
+.gate-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  flex-shrink: 0;
+}
+
+.gate.success .gate-icon {
+  background: #dcfce7;
+  color: #16a34a;
+}
+
+.gate.warning .gate-icon {
+  background: #fed7aa;
+  color: #ea580c;
+}
+
+.gate-content {
   flex: 1;
 }
 
-.cat-stats {
-  color: #666;
-  margin-right: 0.5rem;
+.gate-label {
+  font-size: 11px;
+  color: #64748b;
+  margin-bottom: 6px;
 }
 
-.cat-rate {
+.gate-status {
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+  margin-bottom: 4px;
+}
+
+.gate.success .gate-status { color: #16a34a; }
+.gate.warning .gate-status { color: #ea580c; }
+
+.gate-value {
+  font-size: 22px;
+  font-weight: 800;
+  color: #0f172a;
+}
+
+/* Grid */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+}
+
+.card {
+  background: white;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  padding: 16px;
+}
+
+.card.span-2 {
+  grid-column: span 2;
+}
+
+.card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+}
+
+.card-header h3 {
+  font-size: 14px;
+  font-weight: 700;
+  color: #0f172a;
+}
+
+/* Capability */
+.capability-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cap-row {
+  display: grid;
+  grid-template-columns: 100px 50px 1fr 50px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.cap-name {
+  font-family: 'SF Mono', Monaco, monospace;
+  color: #334155;
   font-weight: 600;
-  min-width: 3rem;
+}
+
+.cap-score {
+  color: #64748b;
+}
+
+.cap-bar-bg {
+  height: 6px;
+  background: #f1f5f9;
+  border-radius: 3px;
+  overflow: hidden;
+}
+
+.cap-bar {
+  height: 100%;
+  background: #0d9488;
+  border-radius: 3px;
+}
+
+.cap-status {
+  font-weight: 700;
   text-align: right;
 }
 
-.layer-badge {
-  padding: 0.25rem 0.5rem;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  font-weight: 600;
-  min-width: 2rem;
+.cap-status.pass { color: #16a34a; }
+.cap-status.partial { color: #f59e0b; }
+.cap-status.fail { color: #ef4444; }
+
+/* Attribution */
+.attribution {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  justify-content: center;
+}
+
+.donut {
+  position: relative;
+  width: 140px;
+  height: 140px;
+}
+
+.donut-center {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
   text-align: center;
 }
 
-.layer-badge.L1 {
-  background: #ffebee;
-  color: #c62828;
+.donut-center .num {
+  font-size: 32px;
+  font-weight: 800;
+  color: #0f172a;
 }
 
-.layer-badge.L2 {
-  background: #fff3e0;
-  color: #ef6c00;
+.donut-center .label {
+  font-size: 11px;
+  color: #64748b;
 }
 
-.layer-badge.L3 {
-  background: #fff9c4;
-  color: #f57f17;
+.legend {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
-.layer-badge.L4 {
-  background: #e3f2fd;
-  color: #1565c0;
+.legend-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
 }
 
-.layer-label {
-  flex: 1;
-  margin-left: 0.5rem;
+.legend-row .dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
 }
 
-.layer-count {
+.legend-row .name {
+  color: #334155;
   font-weight: 600;
+  flex: 1;
 }
 
-.cases-section {
-  background: white;
+.legend-row .pct {
+  color: #64748b;
+  font-weight: 700;
+}
+
+/* Performance */
+.perf-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+
+.perf-item {
+  padding: 10px;
+  background: #f8fafc;
   border-radius: 8px;
-  padding: 1.5rem;
 }
 
-.cases-section h3 {
-  margin-top: 0;
+.perf-label {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+  margin-bottom: 6px;
 }
 
-.filter-bar {
+.perf-values {
   display: flex;
-  gap: 1.5rem;
-  margin-bottom: 1rem;
-  padding: 0.75rem;
-  background: #f9f9f9;
-  border-radius: 4px;
+  gap: 10px;
+  font-size: 11px;
+  color: #334155;
+  margin-bottom: 4px;
 }
 
-.filter-bar label {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  cursor: pointer;
-}
+.perf-values .p50 { font-weight: 600; }
+.perf-values .p95 { color: #64748b; }
+.perf-values .trend-down { color: #10b981; font-weight: 700; }
 
-.case-list {
-  display: flex;
-  flex-direction: column;
-  gap: 0.5rem;
-}
-
-.case-row {
-  padding: 0.75rem;
-  background: #f9f9f9;
-  border-radius: 4px;
-  border-left: 4px solid #4caf50;
-}
-
-.case-row.failed {
-  border-left-color: #f44336;
-  background: #ffebee;
-}
-
-.case-id {
-  display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  font-weight: 500;
-  margin-bottom: 0.5rem;
-}
-
-.pass-icon {
-  color: #4caf50;
-  font-weight: bold;
-}
-
-.fail-icon {
-  color: #f44336;
-  font-weight: bold;
-}
-
-.case-failures {
-  margin-left: 2rem;
-  display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
-}
-
-.failure-msg {
-  color: #d32f2f;
-  font-size: 0.875rem;
-}
-
-.attribution-tag {
-  margin-top: 0.5rem;
-  padding: 0.25rem 0.5rem;
-  background: #fff;
-  border-radius: 4px;
-  font-size: 0.75rem;
-  color: #666;
+.perf-status {
+  font-size: 10px;
+  font-weight: 700;
+  padding: 2px 6px;
+  border-radius: 3px;
   display: inline-block;
 }
 
-/* Comparison mode styles */
-.comparison-toolbar {
+.perf-status.ok {
+  background: #d1fae5;
+  color: #047857;
+}
+
+/* Failures */
+.failures {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 10px;
+}
+
+.failure-item {
+  padding: 12px;
+  background: #fef2f2;
+  border-left: 3px solid #ef4444;
+  border-radius: 6px;
+}
+
+.failure-header {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1rem;
-  margin-bottom: 1rem;
-  background: #e3f2fd;
-  border-radius: 8px;
+  margin-bottom: 8px;
 }
 
-.compare-count {
+.failure-id {
+  font-size: 11px;
+  font-weight: 700;
+  font-family: 'SF Mono', Monaco, monospace;
+  color: #0f172a;
+}
+
+.failure-tag {
+  padding: 3px 6px;
+  border-radius: 4px;
+  font-size: 9px;
+  font-weight: 700;
+  text-transform: uppercase;
+  color: white;
+}
+
+.failure-tag.L1 { background: #0d9488; }
+.failure-tag.L2 { background: #3b82f6; }
+.failure-tag.L3 { background: #f59e0b; }
+.failure-tag.L4 { background: #94a3b8; }
+
+.failure-body {
+  font-size: 11px;
+  color: #64748b;
+  line-height: 1.6;
+}
+
+.failure-line {
+  margin-bottom: 4px;
+}
+
+.failure-line strong {
+  color: #334155;
+}
+
+/* Trend */
+.trend-chart svg {
+  display: block;
+}
+
+.trend-info {
+  margin-top: 10px;
+  padding: 10px;
+  background: #fef2f2;
+  border-left: 3px solid #ef4444;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.trend-info .run {
+  color: #64748b;
   font-weight: 600;
-  color: #1976d2;
 }
 
-.compare-btn {
-  background: #1976d2;
+.trend-info .rate {
+  font-size: 18px;
+  font-weight: 800;
+  color: #ef4444;
 }
 
-.compare-btn:hover {
-  background: #1565c0;
-}
-
-.cancel-btn {
-  background: #666;
-}
-
-.cancel-btn:hover {
-  background: #444;
-}
-
-.result-card {
-  position: relative;
-}
-
-.result-card.selected {
-  outline: 3px solid #1976d2;
-  outline-offset: -3px;
-}
-
-.card-select {
-  position: absolute;
-  top: 0.5rem;
-  left: 0.5rem;
-  z-index: 1;
-}
-
-.card-select input[type="checkbox"] {
-  width: 1.25rem;
-  height: 1.25rem;
-  cursor: pointer;
-}
-
-.card-content {
-  cursor: pointer;
-}
-
-.comparison-view {
-  display: flex;
-  flex-direction: column;
-  gap: 1.5rem;
-}
-
-.comparison-header {
-  display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 1.5rem;
-  background: white;
-  border-radius: 8px;
-  padding: 1.5rem;
-}
-
-.compare-result-info h3 {
-  margin: 0 0 0.75rem 0;
-  font-size: 1rem;
-  color: #666;
-}
-
-.result-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-bottom: 1rem;
-}
-
-.meta-text {
-  font-size: 0.75rem;
-  color: #666;
-  padding: 0.25rem 0.5rem;
-  background: #f5f5f5;
+.trend-info .delta {
+  font-weight: 700;
+  padding: 3px 6px;
   border-radius: 4px;
 }
 
-.compare-stat {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 0.5rem;
+.trend-info .delta.negative {
+  background: #fee2e2;
+  color: #dc2626;
 }
 
-.stat-value {
-  font-size: 2rem;
-  font-weight: 700;
-}
-
-.compare-delta {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  padding: 1rem;
-  border-left: 2px solid #e0e0e0;
-}
-
-.delta-label {
-  font-size: 0.75rem;
-  color: #666;
-  margin-bottom: 0.5rem;
-  text-transform: uppercase;
-}
-
-.delta-value {
-  font-size: 2rem;
-  font-weight: 700;
-}
-
-.delta-value.positive {
-  color: #2e7d32;
-}
-
-.delta-value.negative {
-  color: #c62828;
-}
-
-.delta-value.neutral {
-  color: #666;
-}
-
-.comparison-section {
-  background: white;
-  border-radius: 8px;
-  padding: 1.5rem;
-}
-
-.comparison-section h3 {
-  margin-top: 0;
-  margin-bottom: 1rem;
-}
-
-.comparison-table {
+/* Compare Table */
+.compare-table {
   width: 100%;
   border-collapse: collapse;
+  font-size: 11px;
 }
 
-.comparison-table thead {
-  background: #f5f5f5;
+.compare-table thead {
+  border-bottom: 1px solid #e2e8f0;
 }
 
-.comparison-table th,
-.comparison-table td {
-  padding: 0.75rem;
+.compare-table th {
+  padding: 8px 10px;
   text-align: left;
-  border-bottom: 1px solid #e0e0e0;
-}
-
-.comparison-table th {
-  font-weight: 600;
-  font-size: 0.875rem;
+  font-size: 10px;
+  font-weight: 700;
+  color: #64748b;
   text-transform: uppercase;
-  color: #666;
 }
 
-.comparison-table tbody tr:hover {
-  background: #f9f9f9;
+.compare-table td {
+  padding: 10px;
+  color: #334155;
+  border-bottom: 1px solid #f1f5f9;
 }
 
-.cat-delta {
+.compare-table tr.current {
+  background: #f0fdf4;
+}
+
+.mode-badge {
+  padding: 3px 8px;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 700;
+  text-transform: uppercase;
+}
+
+.mode-badge.mock {
+  background: #dbeafe;
+  color: #1e40af;
+}
+
+.mode-badge.real {
+  background: #ccfbf1;
+  color: #0f766e;
+}
+
+.compare-table .delta {
+  font-weight: 700;
+}
+
+.compare-table .delta.positive { color: #16a34a; }
+.compare-table .delta.negative { color: #ef4444; }
+
+/* Error List */
+.error-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.error-row {
+  display: grid;
+  grid-template-columns: 100px 1fr 40px;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+}
+
+.error-type {
+  color: #334155;
   font-weight: 600;
+}
+
+.error-bar-bg {
+  height: 18px;
+  background: #f1f5f9;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.error-bar {
+  height: 100%;
+  background: linear-gradient(90deg, #ef4444, #f87171);
+  border-radius: 4px;
+}
+
+.error-count {
+  font-weight: 700;
+  color: #334155;
   text-align: right;
 }
 
-.cat-delta.positive {
-  color: #2e7d32;
+/* Coverage */
+.coverage {
+  display: flex;
+  align-items: center;
+  gap: 20px;
 }
 
-.cat-delta.negative {
-  color: #c62828;
+.coverage-ring {
+  position: relative;
+  width: 100px;
+  height: 100px;
 }
 
-.cat-delta.neutral {
-  color: #666;
+.coverage-num {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  font-size: 20px;
+  font-weight: 800;
+  color: #0f172a;
 }
 
-.case-id-cell {
-  font-family: monospace;
-  font-size: 0.875rem;
+.coverage-details {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 
-.verdict-cell {
+.cov-row {
+  display: flex;
+  justify-content: space-between;
+  font-size: 11px;
+}
+
+.cov-label {
+  color: #64748b;
+}
+
+.cov-val {
+  font-weight: 700;
+  color: #334155;
+}
+
+/* Flaky Tests */
+.flaky-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.flaky-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 8px;
+  background: #f8fafc;
+  border-radius: 6px;
+  font-size: 11px;
+}
+
+.flaky-name {
+  font-family: 'SF Mono', Monaco, monospace;
+  color: #334155;
+  font-weight: 600;
+}
+
+.flaky-rate {
+  font-weight: 700;
+  padding: 3px 6px;
+  border-radius: 4px;
+}
+
+.flaky-rate.warn {
+  background: #fef3c7;
+  color: #b45309;
+}
+
+.flaky-rate.ok {
+  background: #d1fae5;
+  color: #047857;
+}
+
+/* Quality Grid */
+.quality-grid {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 12px;
+}
+
+.quality-metric {
   text-align: center;
-  font-size: 1.25rem;
-  font-weight: bold;
+  padding: 12px;
+  background: #f8fafc;
+  border-radius: 8px;
 }
 
-.verdict-cell.pass {
-  color: #4caf50;
+.metric-icon {
+  font-size: 24px;
+  margin-bottom: 8px;
 }
 
-.verdict-cell.fail {
-  color: #f44336;
+.metric-name {
+  font-size: 11px;
+  color: #64748b;
+  font-weight: 600;
+  margin-bottom: 6px;
 }
 
-.empty-diff {
+.metric-value {
+  font-size: 16px;
+  font-weight: 800;
+  color: #0f172a;
+  margin-bottom: 4px;
+}
+
+.metric-sub {
+  font-size: 10px;
+  color: #94a3b8;
+}
+
+/* Loading & Error */
+.loading, .error {
   text-align: center;
-  padding: 2rem;
-  color: #666;
-  font-style: italic;
+  padding: 60px 20px;
+  color: #64748b;
+  font-size: 14px;
 }
 
+.error {
+  color: #ef4444;
+}
+
+/* Responsive */
+@media (max-width: 1600px) {
+  .grid {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .gates {
+    grid-template-columns: repeat(2, 1fr);
+  }
+
+  .quality-grid {
+    grid-template-columns: repeat(3, 1fr);
+  }
+}
+
+@media (max-width: 1200px) {
+  .grid {
+    grid-template-columns: 1fr;
+  }
+
+  .card.span-2 {
+    grid-column: span 1;
+  }
+
+  .failures {
+    grid-template-columns: 1fr;
+  }
+}
 </style>

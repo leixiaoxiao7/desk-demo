@@ -35,6 +35,25 @@ class AudioPlayer {
     // Autoplay policy: an AudioContext created without a user gesture
     // starts suspended and plays silence. initialize() runs on mount
     // (no gesture), so resume on the first interaction.
+    this.armResumeListener();
+
+    // Subscribe to binary frames from server
+    this.unsubscribeBinary?.();
+    this.unsubscribeBinary = getWSClient().onBinary((header, payload) => {
+      if (header.kind === KIND_SERVER_AUDIO) {
+        this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
+      }
+    });
+  }
+
+  /**
+   * Arm a one-shot gesture listener that resumes a suspended AudioContext.
+   * The handler removes itself after a successful resume, so it must be
+   * re-armed whenever playback finds the context suspended again (Chrome
+   * can re-suspend contexts in long-lived/backgrounded tabs).
+   */
+  private armResumeListener(): void {
+    if (this.resumeHandler) return;
     this.resumeHandler = () => {
       if (!this.audioContext || this.audioContext.state === "running") {
         this.removeResumeListener();
@@ -49,14 +68,6 @@ class AudioPlayer {
     };
     document.addEventListener("pointerdown", this.resumeHandler);
     document.addEventListener("keydown", this.resumeHandler);
-
-    // Subscribe to binary frames from server
-    this.unsubscribeBinary?.();
-    this.unsubscribeBinary = getWSClient().onBinary((header, payload) => {
-      if (header.kind === KIND_SERVER_AUDIO) {
-        this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
-      }
-    });
   }
 
   private removeResumeListener(): void {
@@ -160,11 +171,13 @@ class AudioPlayer {
       audioCapture.setPlaybackState(true);
     }
 
-    // Belt and braces: if the context is still suspended (no gesture
-    // yet), nudge it — playback stays silent until running.
+    // Belt and braces: if the context is suspended (no gesture yet, or
+    // Chrome re-suspended a long-lived tab), nudge it and re-arm the
+    // gesture listener — without this the tab stays silent forever.
     if (this.audioContext.state !== "running") {
       console.warn("[Player] AudioContext not running:", this.audioContext.state);
       this.audioContext.resume();
+      this.armResumeListener();
     }
 
     // Create and play audio source

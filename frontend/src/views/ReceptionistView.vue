@@ -131,10 +131,10 @@
             <div
               v-for="(msg, idx) in state.conversation"
               :key="idx"
-              :class="['message', msg.role]"
+              :class="['message', msg.role, msg.senderType]"
             >
               <div class="bubble">{{ msg.text }}</div>
-              <span class="meta">{{ msg.role === 'user' ? 'VOICE' : 'AUDIO' }}</span>
+              <span class="meta">{{ getMessageLabel(msg) }}</span>
             </div>
 
             <!-- Audio Status -->
@@ -280,14 +280,14 @@
       <span class="text">{{ state.connected ? '已连接' : '未连接' }}</span>
       <span class="text muted">后端 ws://localhost:8000</span>
       <span class="text muted">Session {{ displaySessionId }}</span>
-      <span class="text muted sync-hint">同一会话 · 病人端实时同步</span>
+      <span class="text muted sync-hint">同一会话 · 患者端实时同步</span>
     </footer>
   </div>
 </template>
 
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from "vue";
-import { connectSession, state, getSessionId, sendText, confirmAction as confirm, cancelAction } from "../state/session";
+import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover } from "../state/session";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
 import {
@@ -341,14 +341,25 @@ function formatDuration(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
+function getMessageLabel(msg: any): string {
+  if (msg.role === "user") return "VOICE";
+  if (msg.senderType === "human") return "Human Service";
+  return "Agent";
+}
+
 function takeOver() {
   isTakenOver.value = true;
+  setHumanTakeover(true);  // Notify backend
   console.log("[ReceptionistView] Taking over conversation");
 }
 
 function sendTakeoverMessage() {
   if (!takeoverMessage.value.trim()) return;
-  sendText(takeoverMessage.value);
+
+  // Send as human message - backend bypasses AI, emits assistant_sentence
+  // with sender_type="human" (rendered on the agent/left side) and TTS audio.
+  // No optimistic push: the server echo is the single source of truth.
+  sendHumanMessage(takeoverMessage.value);
   takeoverMessage.value = "";
 }
 
@@ -859,6 +870,14 @@ onUnmounted(() => {
   background: #fff;
   border: 1px solid #dbe8e5;
   border-left: 0.25rem solid #2bb49e;
+  border-radius: 1rem 1rem 1rem 0.25rem;
+}
+
+/* Human receptionist messages - blue border */
+.message.assistant.human .bubble {
+  background: #f8fbff;
+  border: 1px solid #dbe4f3;
+  border-left: 0.25rem solid #3b82f6;
   border-radius: 1rem 1rem 1rem 0.25rem;
 }
 

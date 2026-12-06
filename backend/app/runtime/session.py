@@ -44,6 +44,7 @@ class SessionState:
     last_skill: str | None = None
     pending: Any = None  # ActionView if any
     offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
+    human_takeover: bool = False  # True when human receptionist has taken over
 
 
 class SessionRuntime:
@@ -82,21 +83,27 @@ class SessionRuntime:
         # Create turn pipeline with emit function, outbox, and spawn_background
         self.pipeline = TurnPipeline(self.state, self._emit, deps, history, outbox, self.spawn_background)
 
-    async def _emit(self, event_type: str, payload: dict) -> None:
+    async def _emit(
+        self, event_type: str, payload: dict, turn_no: int | None = None
+    ) -> None:
         """Emit an event through the outbox.
 
         Args:
             event_type: Event type name.
             payload: Event payload.
+            turn_no: Explicit turn number (defaults to pipeline.turn_no).
         """
         import time
         import uuid
+
+        if turn_no is None and hasattr(self, "pipeline"):
+            turn_no = self.pipeline.turn_no
 
         envelope = {
             "type": event_type,
             "id": str(uuid.uuid4()),
             "ts": int(time.time() * 1000),
-            "turn_no": self.pipeline.turn_no if hasattr(self, "pipeline") else None,
+            "turn_no": turn_no,
             "payload": payload,
         }
         await self.outbox.send_json(envelope)
@@ -173,6 +180,29 @@ class SessionRuntime:
         self._background.add(task)
         task.add_done_callback(self._background.discard)
         task.add_done_callback(_log_task_exception)
+
+    def set_human_takeover(self, enabled: bool) -> None:
+        """Mark that a human receptionist has taken over (or released) the conversation.
+
+        When enabled=True, subsequent assistant messages will be marked as sender_type="human".
+        """
+        self.state.human_takeover = enabled
+        logger.info(f"Session {self.state.session_id}: human_takeover={enabled}")
+
+    async def send_human_message(self, text: str) -> None:
+        """Send a human receptionist message directly (bypass AI, just TTS).
+
+        This is called when human_takeover=True and receptionist sends text_input.
+        It emits the message as assistant_sentence with sender_type="human" and synthesizes audio.
+
+        Args:
+            text: Human receptionist's message text
+        """
+        # Cancel any active AI turn first
+        await self.cancel_current_turn()
+
+        # Use the pipeline's direct speech method (we'll add this next)
+        await self.pipeline.send_human_reply(text)
 
     async def close(self) -> None:
         """Close the session.

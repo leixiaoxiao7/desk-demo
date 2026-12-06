@@ -115,6 +115,12 @@ class PingPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class HumanTakeoverPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    enabled: bool  # True to enable human takeover, False to release
+
+
 # ====================
 # Server Events
 # ====================
@@ -169,6 +175,7 @@ class AssistantSentencePayload(BaseModel):
     display_text: str
     lang: Lang
     source_labels: list[str] = Field(default_factory=list)
+    sender_type: str = "ai"  # "ai" for AI agent, "human" for human receptionist
 
 
 class SourcesPayload(BaseModel):
@@ -296,6 +303,7 @@ CLIENT_EVENTS = {
     "memory_delete",
     "playback_done",
     "ping",
+    "human_takeover",
 }
 
 SERVER_EVENTS = {
@@ -336,6 +344,7 @@ PAYLOAD_MODELS = {
     "memory_delete": MemoryDeletePayload,
     "playback_done": PlaybackDonePayload,
     "ping": PingPayload,
+    "human_takeover": HumanTakeoverPayload,
     # Server
     "hello_ack": HelloAckPayload,
     "state": StatePayload,

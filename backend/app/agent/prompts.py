@@ -20,6 +20,40 @@ LANG_NAMES = {
     "zh": "Mandarin",
 }
 
+# Script and wording rules per reply language. Kept in one place so the
+# prompt header and the end-of-conversation reminder cannot drift apart.
+LANG_RULES: dict[str, str] = {
+    "zh": (
+        "standard Mandarin Chinese in SIMPLIFIED characters (简体中文). "
+        "Never use Traditional characters and never use Cantonese particles "
+        "(嘅/咗/喺/唔/冇). Write 预约 not 預約, 医生 not 醫生, 这个 not 這個."
+    ),
+    "yue": (
+        "colloquial written Cantonese in TRADITIONAL characters, with Cantonese "
+        "particles (嘅/咗/喺/呀/啦). Write 睇醫生, 點樣, 邊度, 唔該 — never Mandarin "
+        "wording such as 什麼/怎麼/沒有/請問."
+    ),
+    "en": "English only. Do not write any Chinese characters.",
+}
+
+
+def build_language_directive(reply_lang: Lang) -> str:
+    """Build the hard reply-language rule for this turn.
+
+    Used twice: in the system prompt and again after the history window.
+    The caller can switch language mid-conversation while the 8-turn history
+    still holds the previous one; with the rule stated only at the top of a
+    long prompt the model mirrors the history's language instead.
+    """
+    name = LANG_NAMES.get(reply_lang, "English")
+    rule = LANG_RULES.get(reply_lang, LANG_RULES["en"])
+    return (
+        f"REPLY_LANGUAGE: {name}. Reply in {rule} "
+        "This is set by the caller's latest message. Earlier turns in this "
+        "conversation may be in another language — ignore them and write the "
+        "whole reply in the language above."
+    )
+
 
 def build_system_prompt(
     clinic: dict[str, Any],
@@ -83,15 +117,14 @@ def build_system_prompt(
     group_name_en = clinic.get("group_name_en") or group_names.get("en") or "Demo Medical Group"
     group_name_zh = clinic.get("group_name_zh") or group_names.get("yue") or "示範醫療集團"
 
-    # Reply language name
-    reply_lang_name = LANG_NAMES.get(reply_lang, "English")
-
     # Assemble prompt per §7.8 template
+    lang_instruction = build_language_directive(reply_lang)
+
     prompt = f"""You are the voice front desk of {group_name_en} ({group_name_zh}), a clinic group with these branches:
 {branches_block}
 Today is {today} ({weekday}). The time now is {now_hhmm}, Hong Kong.
 
-REPLY_LANGUAGE: {reply_lang_name}. Reply only in this language. For Cantonese, write colloquial written Cantonese (嘅、咗、喺) in Traditional Chinese. For Mandarin, write standard Mandarin in Simplified Chinese, even when the context is in Traditional Chinese.
+{lang_instruction}
 
 Voice style: 1 to 3 short sentences. No lists, markdown, or emojis.
 
@@ -119,7 +152,9 @@ PENDING ACTION:
 {pending_block}
 
 SKILL: {skill_name}
-{skill_sop}"""
+{skill_sop}
+
+{lang_instruction}"""
 
     return prompt
 

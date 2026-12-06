@@ -6,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from app.main import app
-from tests.integration.conftest import recv_json
+from tests.integration.conftest import recv_json, recv_until
 
 
 @pytest.mark.asyncio
@@ -101,6 +101,70 @@ async def test_session_resume_within_timeout():
                 for e in events
             ), f"Missing thinking state in {event_types}"
             assert "assistant_sentence" in event_types, f"Missing assistant_sentence in {event_types}"
+
+
+@pytest.mark.asyncio
+async def test_resume_restores_conversation():
+    """Regression: a page refresh must restore the transcript, not blank it.
+
+    Resuming a detached session sent no conversation_snapshot, so the client
+    — which keeps no conversation across page loads — rendered an empty
+    transcript. Text input was also never written to the messages table, so
+    the user's own lines were missing from every snapshot.
+    """
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws1:
+            ws1.send_json({
+                "type": "hello",
+                "id": "test-hello-1",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+
+            msg = ws1.receive_json()
+            session_id = msg["payload"]["session_id"]
+            ws1.receive_json()  # state
+            ws1.receive_json()  # greeting
+
+            ws1.send_json({
+                "type": "text_input",
+                "id": "test-text",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {"text": "I need an appointment"},
+            })
+            recv_until(ws1, "turn_summary")
+
+        # The user message is written in the background during the turn.
+        await asyncio.sleep(1.0)
+
+        with client.websocket_connect("/ws") as ws2:
+            ws2.send_json({
+                "type": "hello",
+                "id": "test-hello-2",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": session_id,
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+
+            msg = ws2.receive_json()
+            assert msg["type"] == "hello_ack"
+            assert msg["payload"]["restored"] is True
+
+            snapshot, _ = recv_until(ws2, "conversation_snapshot")
+            messages = snapshot["payload"]["messages"]
+            assert ("user", "I need an appointment") in [
+                (m["role"], m["text"]) for m in messages
+            ]
+            assert any(m["role"] == "assistant" for m in messages)
 
 
 @pytest.mark.asyncio

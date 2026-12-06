@@ -18,14 +18,15 @@ router = APIRouter()
 _traces: dict[str, Trace] = {}
 
 
-def _clinic_display_name(entry: dict[str, Any], fallback: str) -> str:
+def _clinic_display_name(entry: dict[str, Any], fallback: str, lang: str = "yue") -> str:
     """Display name from clinic.json `name: {yue, en, zh}`.
 
     Legacy flat `name_zh` / `name_en` keys are accepted if present.
     """
     names = entry.get("name") if isinstance(entry.get("name"), dict) else {}
     return (
-        names.get("yue")
+        names.get(lang)
+        or names.get("yue")
         or names.get("zh")
         or names.get("en")
         or entry.get("name_zh")
@@ -341,3 +342,131 @@ async def get_kb_info() -> dict[str, Any]:
         files_dict[doc_id]["chunks"] += 1
 
     return {"files": list(files_dict.values()), "loaded": True}
+
+
+# ==================== Patient portal ====================
+
+# The portal is Simplified Chinese; clinic.json carries yue/en/zh labels.
+_PORTAL_LANG = "zh"
+
+
+def _mask_phone(phone: str | None) -> str | None:
+    """Keep the last 4 digits so the patient can recognise their own number."""
+    if not phone:
+        return None
+    if len(phone) <= 4:
+        return phone
+    return f"{'*' * (len(phone) - 4)}{phone[-4:]}"
+
+
+def _clinic_address(entry: dict[str, Any]) -> str | None:
+    """Branch address from clinic.json `address: {yue, en, zh}`."""
+    address = entry.get("address") if isinstance(entry.get("address"), dict) else {}
+    return address.get(_PORTAL_LANG) or address.get("yue") or address.get("en")
+
+
+def _now_slot() -> str:
+    """Now in the same format as `appointments.start` ("2026-12-09T10:00")."""
+    from app import clock
+
+    return clock.now().strftime("%Y-%m-%dT%H:%M")
+
+
+async def _require_patient(patient_id: str):
+    """Load the patient context or raise 404."""
+    from app.deps import get_deps
+
+    deps = get_deps()
+    context = await deps.profile_store.get_context(patient_id)
+    if not context:
+        raise HTTPException(status_code=404, detail="Patient not found")
+    return deps, context
+
+
+@router.get("/api/patient/{patient_id}")
+async def get_patient_profile(patient_id: str) -> dict[str, Any]:
+    """Patient portal profile: record, family and appointment counts.
+
+    Returns:
+        {patient_id, preferred_call, name_zh, name_en, phone_masked, lang_pref,
+         consent_memory, family: [...], stats: {upcoming, past, cancelled}}
+    """
+    deps, context = await _require_patient(patient_id)
+
+    appointments = deps.repo.query_appointments(patient_id=patient_id)
+    booked = [a for a in appointments if a.get("status") == "booked"]
+    now_slot = _now_slot()
+
+    return {
+        "patient_id": context.patient_id,
+        "preferred_call": context.preferred_call,
+        "name_zh": context.name_zh,
+        "name_en": context.name_en,
+        "phone_masked": _mask_phone(context.phone),
+        "lang_pref": context.lang_pref,
+        "consent_memory": context.consent_memory,
+        "family": [
+            {
+                "relation": member.relation,
+                "name_zh": member.name_zh,
+                "name_en": member.name_en,
+                "proxy_confirmed": bool(member.proxy_confirmed_at),
+            }
+            for member in context.family
+        ],
+        "stats": {
+            "upcoming": sum(1 for a in booked if a.get("start", "") >= now_slot),
+            "past": sum(1 for a in booked if a.get("start", "") < now_slot),
+            "cancelled": sum(1 for a in appointments if a.get("status") == "cancelled"),
+        },
+    }
+
+
+@router.get("/api/patient/{patient_id}/appointments")
+async def get_patient_appointments(patient_id: str) -> dict[str, Any]:
+    """Patient portal appointment list, ordered by start time.
+
+    Covers the patient's own bookings and the ones they made for family
+    (`relation`), both seeded and assistant-created (`created_by`).
+
+    Returns:
+        {items: [{ref, start, status, created_by, relation, patient_name,
+                  doctor_name, branch_name, service_name, branch_address,
+                  is_upcoming}]}
+    """
+    deps, _ = await _require_patient(patient_id)
+
+    clinic = deps.clinic_data or {}
+    doctors = {d.get("id"): d for d in clinic.get("doctors", [])}
+    branches = {b.get("id"): b for b in clinic.get("branches", [])}
+    services = {s.get("id"): s for s in clinic.get("services", [])}
+    now_slot = _now_slot()
+
+    items = []
+    for appt in deps.repo.query_appointments(patient_id=patient_id, order_by="start"):
+        doctor_id = appt.get("doctor_id", "")
+        branch_id = appt.get("branch_id", "")
+        service_id = appt.get("service_id", "")
+        branch = branches.get(branch_id, {})
+        start = appt.get("start", "")
+        status = appt.get("status", "booked")
+
+        items.append({
+            "ref": appt.get("ref", ""),
+            "start": start,
+            "status": status,
+            "created_by": appt.get("created_by", "seed"),
+            "relation": appt.get("relation"),
+            "patient_name": appt.get("patient_name", ""),
+            "doctor_name": _clinic_display_name(
+                doctors.get(doctor_id, {}), doctor_id, _PORTAL_LANG
+            ),
+            "branch_name": _clinic_display_name(branch, branch_id, _PORTAL_LANG),
+            "service_name": _clinic_display_name(
+                services.get(service_id, {}), service_id, _PORTAL_LANG
+            ),
+            "branch_address": _clinic_address(branch),
+            "is_upcoming": status == "booked" and start >= now_slot,
+        })
+
+    return {"items": items}

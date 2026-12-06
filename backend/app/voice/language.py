@@ -28,11 +28,49 @@ YUE_WORDS = (
     "多謝",
 )
 
+# Mandarin grammar words that written Cantonese would not use
+# (Cantonese writes 講/乜嘢/冇/係咪/點解/點樣/定係 instead).
+# These signal Mandarin even when the script is Traditional — Azure's
+# zh-HK recognizer often transcribes Mandarin speech in Traditional.
+ZH_WORDS = (
+    "什麼",
+    "什么",
+    "為什麼",
+    "为什么",
+    "怎麼",
+    "怎么",
+    "知道",
+    "沒有",
+    "没有",
+    "是不是",
+    "還是",
+    "还是",
+    "可以嗎",
+    "可以吗",
+    "說",
+    "说",
+)
+
 # Traditional Chinese characters (not used in simplified)
 TRAD_ONLY = set("這們個來時會說還沒對開點樣醫預約電話號碼過裡後")
 
 # Simplified Chinese characters (not used in traditional)
 SIMP_ONLY = set("这们个来时会说还没对开点样医预约电话号码过里后")
+
+# Writing systems that are neither Han nor Latin. The desk speaks only
+# Cantonese, Mandarin, and English, so these callers are answered in English.
+OTHER_SCRIPT = re.compile(
+    "["
+    "\u3040-\u30ff"  # Japanese hiragana + katakana
+    "\u1100-\u11ff"  # Hangul jamo
+    "\uac00-\ud7af"  # Hangul syllables
+    "\u0400-\u04ff"  # Cyrillic
+    "\u0590-\u05ff"  # Hebrew
+    "\u0600-\u06ff"  # Arabic
+    "\u0900-\u097f"  # Devanagari
+    "\u0e00-\u0e7f"  # Thai
+    "]"
+)
 
 
 def detect_lang(text: str) -> Lang | None:
@@ -42,12 +80,20 @@ def detect_lang(text: str) -> Lang | None:
         "yue" for Cantonese, "en" for English, "zh" for Mandarin, None if uncertain
 
     Algorithm:
-    1. If Cantonese markers/words present → yue
-    2. If only simplified chars → zh
-    3. If traditional chars present → yue (most traditional text in HK is Cantonese)
-    4. If more Latin words than CJK → en
-    5. Otherwise → None (uncertain)
+    1. If a script the desk does not speak is present (kana, hangul, …) → en
+    2. If Cantonese markers/words present → yue
+    3. If only simplified chars → zh
+    4. If traditional chars with Mandarin grammar words → zh
+    5. If traditional chars present → yue (most traditional text in HK is Cantonese)
+    6. If more Latin words than CJK → en
+    7. Otherwise → None (uncertain)
     """
+    # A language the desk does not speak (Japanese, Korean, Russian, …):
+    # answer in English. Checked before the Han branches because Japanese
+    # mixes kana with Han characters.
+    if OTHER_SCRIPT.search(text):
+        return "en"
+
     cjk_count = sum(1 for c in text if "一" <= c <= "鿿")
     latin_words = len(re.findall(r"[A-Za-z]+", text))
 
@@ -70,11 +116,17 @@ def detect_lang(text: str) -> Lang | None:
     if latin_words > cjk_count:
         return "en"
 
+    # Traditional script with Mandarin grammar words → Mandarin.
+    # Written Cantonese would use 講/乜/冇/唔 instead of 說/什麼/沒有/是不是.
+    if has_trad and any(w in text for w in ZH_WORDS):
+        return "zh"
+
     if has_trad:
         return "yue"  # Traditional Chinese in HK context is usually Cantonese
 
-    # Bare Chinese with no script evidence: HK context defaults to Cantonese
-    return "yue"
+    # Bare Chinese with no script evidence: default to Mandarin
+    # (Mandarin is more common globally, and zh-CN ASR defaults to it)
+    return "zh"
 
 
 def _has_cjk(text: str) -> bool:
@@ -136,10 +188,31 @@ def decide_langs(
     # particles, so the character heuristic must not override it.
     # Exception: the zh-HK/zh-CN recognizers transcribe English speech as
     # Latin text, so a transcript with no CJK at all is English.
+    # Exception 2: if ASR reports zh but heuristic detects Cantonese markers,
+    # trust the markers (ASR may have selected wrong locale).
     if asr_reported is not None:
         spoken = asr_reported
-        if asr_reported != "en" and heuristic == "en" and not _has_cjk(text):
+        if asr_reported != "en" and heuristic == "en" and (
+            not _has_cjk(text) or OTHER_SCRIPT.search(text)
+        ):
             spoken = "en"
+        # If ASR said Mandarin but Cantonese markers present, correct to
+        # Cantonese. Require actual Cantonese markers — Traditional script
+        # alone can be Mandarin transcribed by the zh-HK recognizer.
+        if asr_reported == "zh" and heuristic == "yue":
+            has_yue = any(c in YUE_MARKERS for c in text) or any(
+                w in text for w in YUE_WORDS
+            )
+            if has_yue:
+                spoken = "yue"
+        # Mirror correction: ASR said Cantonese but the script is clearly
+        # Mandarin (simplified chars or Mandarin grammar words). The zh-HK
+        # recognizer can win on accented Mandarin speech.
+        if asr_reported == "yue" and heuristic == "zh":
+            has_simp = any(c in SIMP_ONLY for c in text)
+            has_zh_words = any(w in text for w in ZH_WORDS)
+            if has_simp or has_zh_words:
+                spoken = "zh"
         if is_short(text) and prev_reply:
             return spoken, prev_reply, conflict
         return spoken, spoken, conflict
