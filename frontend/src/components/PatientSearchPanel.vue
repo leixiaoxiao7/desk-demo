@@ -49,8 +49,9 @@
               <span class="avatar">{{ initials(p) }}</span>
               <span class="row-main">
                 <span class="row-name">{{ displayListName(p) }}</span>
+                <span v-if="p.preferred_call" class="row-call">称呼：{{ p.preferred_call }}</span>
                 <span class="row-sub">
-                  ****{{ p.phone_last4 }} · {{ p.patient_id }}
+                  电话 {{ p.phone || '—' }} · 档案号 {{ p.patient_id }}
                 </span>
                 <span v-if="p.household_summary" class="row-household">
                   与 {{ p.household_summary }}
@@ -76,9 +77,15 @@
           <header class="profile-head">
             <span class="avatar lg">{{ initialsFromDetail }}</span>
             <div class="profile-titles">
-              <h2>{{ displayDetailName }}</h2>
+              <h2>
+                {{ detail.patient.name_zh || detail.patient.name_en || '未命名' }}
+                <span v-if="detail.patient.name_en && detail.patient.name_zh" class="name-en">
+                  {{ detail.patient.name_en }}
+                </span>
+              </h2>
               <p class="profile-id">
-                {{ detail.patient.patient_id }} · ****{{ detail.patient.phone_last4 }}
+                <span v-if="detail.patient.preferred_call">称呼 {{ detail.patient.preferred_call }} · </span>
+                档案号 {{ detail.patient.patient_id }}
                 <span v-if="detail.patient.lang_pref" class="lang-tag">
                   {{ formatLang(detail.patient.lang_pref) }}
                 </span>
@@ -93,39 +100,11 @@
             <strong>{{ detail.household.relation_label }}</strong>
           </div>
 
-          <div class="section cite-section">
-            <h3>档案事实 P#</h3>
-            <p class="cite-hint">AI 可引用标签回答「你是谁」「电话尾号」等已确认档案。</p>
-            <ul v-if="detail.profile_facts?.length" class="cite-list">
-              <li v-for="f in detail.profile_facts" :key="f.item_id">
-                <span class="cite-tag profile">{{ f.label }}</span>
-                <span class="cite-text">{{ f.text }}</span>
-              </li>
-            </ul>
-            <p v-else class="list-empty">暂无档案条目</p>
-          </div>
-
-          <div class="section cite-section">
-            <h3>长期记忆 M#</h3>
-            <p class="cite-hint">非医疗的偏好与习惯；对话中引用须带 [M#] 标签。</p>
-            <ul v-if="detail.memory_facts?.length" class="cite-list">
-              <li v-for="m in detail.memory_facts" :key="m.id">
-                <span class="cite-tag memory">{{ m.label }}</span>
-                <span class="cite-text">{{ m.text }}</span>
-              </li>
-            </ul>
-            <p v-else class="list-empty">暂无记忆（可运行 seed_memory 写入演示数据）</p>
-          </div>
-
           <div class="section">
             <h3>基本信息</h3>
             <div class="info-grid">
               <div class="info-item">
-                <span class="label">常用称呼</span>
-                <span class="value">{{ detail.patient.preferred_call || '—' }}</span>
-              </div>
-              <div class="info-item">
-                <span class="label">中文名</span>
+                <span class="label">姓名</span>
                 <span class="value">{{ detail.patient.name_zh || '—' }}</span>
               </div>
               <div class="info-item">
@@ -133,14 +112,30 @@
                 <span class="value">{{ detail.patient.name_en || '—' }}</span>
               </div>
               <div class="info-item">
+                <span class="label">常用称呼</span>
+                <span class="value">{{ detail.patient.preferred_call || '—' }}</span>
+              </div>
+              <div class="info-item">
+                <span class="label">联系电话</span>
+                <span class="value phone">{{ detail.patient.phone || '—' }}</span>
+              </div>
+              <div class="info-item">
+                <span class="label">语言偏好</span>
+                <span class="value">{{ detail.patient.lang_pref ? formatLang(detail.patient.lang_pref) : '—' }}</span>
+              </div>
+              <div class="info-item">
                 <span class="label">登记时间</span>
                 <span class="value">{{ formatDate(detail.patient.created_at) }}</span>
               </div>
-              <div class="info-item">
-                <span class="label">记忆授权</span>
-                <span class="value">{{ detail.patient.consent_memory ? '已同意' : '未同意' }}</span>
-              </div>
             </div>
+          </div>
+
+          <div class="section">
+            <h3>就诊偏好与备注</h3>
+            <ul v-if="detail.preferences?.length" class="pref-list">
+              <li v-for="(text, i) in detail.preferences" :key="i">{{ text }}</li>
+            </ul>
+            <p v-else class="list-empty">暂无偏好记录</p>
           </div>
 
           <div class="section relations">
@@ -232,6 +227,7 @@ const BASE_URL = 'http://localhost:8000';
 
 interface PatientListItem {
   patient_id: string;
+  phone: string;
   phone_last4: string;
   name_zh: string | null;
   name_en: string | null;
@@ -246,6 +242,7 @@ interface PatientListItem {
 interface PatientDetail {
   patient: Record<string, unknown> & {
     patient_id: string;
+    phone: string;
     phone_last4: string;
     name_zh: string | null;
     name_en: string | null;
@@ -276,8 +273,7 @@ interface PatientDetail {
     relation_label: string;
     summary: string;
   };
-  profile_facts?: Array<{ label: string; item_id: string; text: string }>;
-  memory_facts?: Array<{ label: string; id: string; text: string }>;
+  preferences?: string[];
   relationships: {
     center: { patient_id: string; name: string; relation: string };
     links: Array<{
@@ -303,19 +299,15 @@ const listError = ref<string | null>(null);
 const detailLoading = ref(false);
 const detailError = ref<string | null>(null);
 
-const displayDetailName = computed(() => {
-  if (!detail.value) return '';
-  const p = detail.value.patient;
-  return (p.preferred_call || p.name_zh || p.name_en || '未命名') as string;
-});
-
 const initialsFromDetail = computed(() => {
-  const n = displayDetailName.value;
+  if (!detail.value) return '患';
+  const p = detail.value.patient;
+  const n = p.name_zh || p.name_en || p.preferred_call || '';
   return n ? n[0] : '患';
 });
 
 function displayListName(p: PatientListItem): string {
-  return p.preferred_call || p.name_zh || p.name_en || '未命名';
+  return p.name_zh || p.name_en || p.preferred_call || '未命名';
 }
 
 function initials(p: PatientListItem): string {
@@ -767,49 +759,35 @@ onMounted(async () => {
   margin-top: 0.15rem;
 }
 
-.cite-section .cite-hint {
-  font-size: 0.72rem;
-  color: #78908b;
-  margin: -0.35rem 0 0.75rem;
-}
-
-.cite-list {
-  list-style: none;
+.pref-list {
+  list-style: disc;
   margin: 0;
-  padding: 0;
+  padding-left: 1.15rem;
 }
 
-.cite-list li {
-  display: flex;
-  gap: 0.6rem;
-  align-items: flex-start;
-  padding: 0.45rem 0;
-  border-bottom: 1px solid #eef4f2;
-  font-size: 0.82rem;
-}
-
-.cite-tag {
-  flex-shrink: 0;
-  font-size: 0.68rem;
-  font-weight: 800;
-  padding: 0.15rem 0.45rem;
-  border-radius: 0.35rem;
-  font-family: ui-monospace, monospace;
-}
-
-.cite-tag.profile {
-  background: #e0f2fe;
-  color: #0369a1;
-}
-
-.cite-tag.memory {
-  background: #fef3c7;
-  color: #92400e;
-}
-
-.cite-text {
+.pref-list li {
+  padding: 0.25rem 0;
+  font-size: 0.85rem;
   color: #334f4a;
-  line-height: 1.45;
+  line-height: 1.5;
+}
+
+.name-en {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #78908b;
+  margin-left: 0.4rem;
+}
+
+.row-call {
+  font-size: 0.72rem;
+  color: #546e68;
+  margin-top: 0.1rem;
+}
+
+.value.phone {
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.02em;
 }
 
 .link-btn {

@@ -733,11 +733,12 @@ async def get_today_appointments(status: str | None = None) -> dict[str, Any]:
         raise HTTPException(status_code=500, detail="Failed to get today appointments")
 
 
-def _mask_patient_phone(patient: dict[str, Any]) -> None:
+def _annotate_phone(patient: dict[str, Any]) -> None:
+    """Keep the full contact phone (reception staff need to call patients back)
+    and also expose a last-4 convenience field."""
     phone = patient.get("phone") or ""
+    patient["phone"] = phone
     patient["phone_last4"] = phone[-4:] if len(phone) >= 4 else phone
-    if "phone" in patient:
-        del patient["phone"]
 
 
 _RELATION_ZH: dict[str, str] = {
@@ -799,26 +800,15 @@ async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] |
     }
 
 
-async def _profile_and_memory_facts(deps, patient_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    profile_facts: list[dict[str, Any]] = []
-    memory_facts: list[dict[str, Any]] = []
-
-    try:
-        ctx = await deps.profile_store.get_context(patient_id)
-        if ctx:
-            for i, (item_id, text) in enumerate(ctx.facts()):
-                profile_facts.append({"label": f"P{i + 1}", "item_id": item_id, "text": text})
-    except Exception as e:
-        logger.warning(f"Profile facts for {patient_id}: {e}")
-
+async def _patient_preferences(deps, patient_id: str) -> list[str]:
+    """Business-facing visit preferences / notes (plain text, no AI labels)."""
+    prefs: list[str] = []
     try:
         memories = await deps.soft_memory.list(patient_id)
-        for i, hit in enumerate(memories):
-            memory_facts.append({"label": f"M{i + 1}", "id": hit.id, "text": hit.text})
+        prefs = [hit.text for hit in memories if hit.text]
     except Exception as e:
-        logger.warning(f"Memory list for {patient_id}: {e}")
-
-    return profile_facts, memory_facts
+        logger.warning(f"Preferences for {patient_id}: {e}")
+    return prefs
 
 
 async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
@@ -833,14 +823,14 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
     household = await _household_link(deps, patient_row)
 
     patient = dict(patient_row)
-    _mask_patient_phone(patient)
+    _annotate_phone(patient)
     # Hide internal linkage key from API consumers; household block carries the relationship.
     aliases = _parse_reading_aliases(patient.get("reading_aliases"))
     if "linked_member_id" in aliases:
         public_aliases = {k: v for k, v in aliases.items() if k != "linked_member_id"}
         patient["reading_aliases"] = public_aliases
 
-    profile_facts, memory_facts = await _profile_and_memory_facts(deps, patient_id)
+    preferences = await _patient_preferences(deps, patient_id)
 
     family = await deps.repo.execute(
         "SELECT * FROM family_members WHERE patient_id = ? ORDER BY created_at",
@@ -925,8 +915,7 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
         "family": family,
         "appointments": appointments,
         "household": household,
-        "profile_facts": profile_facts,
-        "memory_facts": memory_facts,
+        "preferences": preferences,
         "relationships": {
             "center": {
                 "patient_id": patient_id,
@@ -975,7 +964,7 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
             if household:
                 item["household_summary"] = household["summary"]
             item.pop("reading_aliases", None)
-            _mask_patient_phone(item)
+            _annotate_phone(item)
             patients.append(item)
 
         return {"patients": patients, "total": len(patients)}

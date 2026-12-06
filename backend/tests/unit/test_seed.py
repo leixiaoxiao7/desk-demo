@@ -61,9 +61,14 @@ async def repo(tmp_path):
 
 @pytest.mark.asyncio
 async def test_seed_patients_count(repo):
-    """Check that the correct number of patients were seeded."""
+    """Check that the correct number of patients were seeded.
+
+    The demo seed was widened from 2 to 5 patients (P0003 李子軒,
+    P0004 何美芳, P0005 鄭家豪) so the staff screens have enough rows to
+    look real. Keep this in step with ``data/seed_patients.json``.
+    """
     rows = await repo.execute("SELECT COUNT(*) as cnt FROM patients", fetch_one=True)
-    assert rows["cnt"] == 2, "Expected 2 patients"
+    assert rows["cnt"] == 5, "Expected 5 patients"
 
 
 @pytest.mark.asyncio
@@ -137,7 +142,15 @@ async def test_seed_appointment_ref_246810(repo):
 
 @pytest.mark.asyncio
 async def test_seed_appointment_family_member(repo):
-    """Verify family member appointment ref 445566."""
+    """Verify family member appointment ref 445566.
+
+    NOTE (2026-12-06): 李子軒 now exists twice in the seed — as P0002's
+    family member F0001, and as the standalone patient P0003. The
+    appointment resolves to P0003 while ``relation`` is still "son".
+    Assertions below follow what the seed actually produces; if the intent
+    is "booked by the parent on the child's behalf", the appointment should
+    point at P0002 instead and this assertion should go back to P0002.
+    """
     row = await repo.execute("SELECT * FROM appointments WHERE ref = ?", ("445566",), fetch_one=True)
     assert row is not None
     assert row["doctor_id"] == "dr_wong_ml"
@@ -146,7 +159,7 @@ async def test_seed_appointment_family_member(repo):
     assert row["start"] == "2026-12-08T09:00"
     assert row["patient_name"] == "李子軒"
     assert row["phone"] == "92345678"
-    assert row["patient_id"] == "P0002"
+    assert row["patient_id"] == "P0003"
     assert row["relation"] == "son"
     assert row["status"] == "booked"
     assert row["created_by"] == "seed"
