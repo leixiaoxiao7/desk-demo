@@ -97,6 +97,15 @@ python -m scripts.spike_mem0
   afconvert -f WAVE -d LEI16@16000 -c 1 input.m4a output.wav
   ```
 
+## 双视角验收脚本（shell）
+
+从仓库根目录运行（路径自洽，可在任意 cwd 下执行）：
+
+```bash
+./backend/scripts/test_dual_view.sh
+./backend/scripts/test_dual_view_audio.sh   # 含音频模块与 grep 检查
+```
+
 ## 注意事项
 
 1. **不要提交录音文件**：已在`.gitignore`中排除`spike_audio/`

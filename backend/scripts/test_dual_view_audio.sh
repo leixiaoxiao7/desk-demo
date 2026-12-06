@@ -1,63 +1,62 @@
 #!/bin/bash
-# Enhanced test script for dual-perspective voice interaction with audio
+# Acceptance checks for dual-perspective UI including audio modules.
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+if [ -x "$ROOT/backend/.venv/bin/python" ]; then
+  PY="$ROOT/backend/.venv/bin/python"
+else
+  PY=python
+fi
 
 echo "================================"
 echo "VoiceDesk 双视角功能测试（含音频）"
 echo "================================"
 echo ""
 
-# Check backend
 echo "1. 检查后端文件..."
-if [ -f "backend/app/api/ws.py" ] && [ -f "backend/app/runtime/outbox.py" ]; then
+if [ -f "$ROOT/backend/app/api/ws.py" ] && [ -f "$ROOT/backend/app/runtime/outbox.py" ]; then
     echo "   ✓ 后端文件存在"
 else
     echo "   ✗ 后端文件缺失"
     exit 1
 fi
 
-# Check frontend
 echo "2. 检查前端文件..."
-if [ -f "frontend/src/views/PatientVoiceView.vue" ] && [ -f "frontend/src/views/ReceptionistMonitorView.vue" ]; then
+if [ -f "$ROOT/frontend/src/views/PatientVoiceView.vue" ] && [ -f "$ROOT/frontend/src/views/ReceptionistMonitorView.vue" ]; then
     echo "   ✓ 前端文件存在"
 else
     echo "   ✗ 前端文件缺失"
     exit 1
 fi
 
-# Check audio modules
 echo "3. 检查音频模块..."
-if [ -f "frontend/src/audio/capture.ts" ] && [ -f "frontend/src/audio/player.ts" ]; then
+if [ -f "$ROOT/frontend/src/audio/capture.ts" ] && [ -f "$ROOT/frontend/src/audio/player.ts" ]; then
     echo "   ✓ 音频模块存在"
 else
     echo "   ✗ 音频模块缺失"
     exit 1
 fi
 
-# Check audio worklet
 echo "4. 检查 AudioWorklet..."
-if [ -f "frontend/public/pcm-capture-worklet.js" ]; then
+if [ -f "$ROOT/frontend/public/pcm-capture-worklet.js" ]; then
     echo "   ✓ AudioWorklet 存在"
 else
     echo "   ⚠ AudioWorklet 缺失（可能影响音频录制）"
 fi
 
-# Run backend tests
 echo "5. 运行后端测试..."
-cd backend
-python -m pytest tests/integration/test_ws_hello_text_turn.py -xvs -q 2>&1 | tail -5
+cd "$ROOT/backend"
+"$PY" -m pytest tests/integration/test_ws_hello_text_turn.py -xvs -q 2>&1 | tail -5
 if [ $? -eq 0 ]; then
     echo "   ✓ 后端测试通过"
 else
     echo "   ✗ 后端测试失败"
     exit 1
 fi
-cd ..
 
-# Check frontend build
 echo "6. 检查前端构建..."
-cd frontend
+cd "$ROOT/frontend"
 
-# Check if audio imports are correct
 echo "   - 检查音频导入..."
 if grep -q "import audioCapture from" src/views/PatientVoiceView.vue && \
    grep -q "import audioPlayer from" src/views/PatientVoiceView.vue; then
@@ -74,7 +73,6 @@ else
     exit 1
 fi
 
-# Check if audio initialization is present
 echo "   - 检查音频初始化..."
 if grep -q "audioPlayer.initialize()" src/views/PatientVoiceView.vue && \
    grep -q "audioCapture.initialize()" src/views/PatientVoiceView.vue; then
@@ -84,7 +82,6 @@ else
     exit 1
 fi
 
-# Check if startRecording is called
 echo "   - 检查录音功能..."
 if grep -q "audioCapture.startRecording" src/views/PatientVoiceView.vue && \
    grep -q "audioCapture.stopRecording" src/views/PatientVoiceView.vue; then
@@ -94,7 +91,6 @@ else
     exit 1
 fi
 
-# Build frontend
 npm run build > /dev/null 2>&1
 if [ $? -eq 0 ]; then
     echo "   ✓ 前端构建成功"
@@ -102,7 +98,6 @@ else
     echo "   ✗ 前端构建失败"
     exit 1
 fi
-cd ..
 
 echo ""
 echo "================================"

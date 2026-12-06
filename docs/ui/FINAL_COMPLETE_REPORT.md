@@ -241,7 +241,7 @@ await audioCapture.startRecording(turnNo);  // 3. 开始新录音
 ### 自动化测试 ✅
 
 ```bash
-$ ./test-dual-view-audio.sh
+$ ./backend/scripts/test_dual_view_audio.sh
 
 ================================
 ✓ 所有检查通过！
@@ -445,10 +445,10 @@ http://localhost:5173/#/reception/monitor?sid=demo001
 
 ### 测试脚本（2 个）
 
-12. **`test-dual-view.sh`**
+12. **`backend/scripts/test_dual_view.sh`**
     - 基础功能测试
 
-13. **`test-dual-view-audio.sh`**
+13. **`backend/scripts/test_dual_view_audio.sh`**
     - 完整功能测试（含音频）
 
 ---

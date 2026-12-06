@@ -305,7 +305,7 @@ $ npm run build
 
 8. `docs/ui/IMPLEMENTATION_COMPLETE.md` - 实施总结
 9. `docs/ui/IMPLEMENTATION_SUMMARY.md` - 本文件
-10. `test-dual-view.sh` - 测试脚本
+10. `backend/scripts/test_dual_view.sh` - 测试脚本
 
 ---
 
@@ -461,7 +461,7 @@ http://localhost:5173/#/reception/monitor?sid={session_id}
 ### 交付物
 
 📄 源代码（7 个文件修改/新增）  
-📄 测试脚本（test-dual-view.sh）  
+📄 测试脚本（`backend/scripts/test_dual_view.sh`）  
 📄 实施文档（3 份）  
 📄 技术架构说明  
 📄 使用指南  
@@ -481,7 +481,7 @@ http://localhost:5173/#/reception/monitor?sid={session_id}
 cd /Users/xiaoxiaolei/Desktop/LXX/voice-desk
 
 # 运行测试脚本
-./test-dual-view.sh
+./backend/scripts/test_dual_view.sh
 
 # 启动后端（终端 1）
 cd backend
