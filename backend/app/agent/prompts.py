@@ -91,7 +91,7 @@ def build_system_prompt(
 {branches_block}
 Today is {today} ({weekday}). The time now is {now_hhmm}, Hong Kong.
 
-REPLY_LANGUAGE: {reply_lang_name}. Reply only in this language. For Cantonese, write colloquial written Cantonese (嘅、咗、喺) in Traditional Chinese.
+REPLY_LANGUAGE: {reply_lang_name}. Reply only in this language. For Cantonese, write colloquial written Cantonese (嘅、咗、喺) in Traditional Chinese. For Mandarin, write standard Mandarin in Simplified Chinese, even when the context is in Traditional Chinese.
 
 Voice style: 1 to 3 short sentences. No lists, markdown, or emojis.
 

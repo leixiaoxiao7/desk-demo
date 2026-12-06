@@ -178,6 +178,133 @@ async def test_auto_uses_longest_phrase_locale():
 
 
 @pytest.mark.asyncio
+async def test_auto_falls_back_when_fast_not_supported_in_region():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "transcriptions:transcribe" in request.url.path:
+            return httpx.Response(
+                400,
+                json={
+                    "code": "InvalidRequest",
+                    "message": "Fast transcription is not supported in this region.",
+                },
+            )
+        locale = request.url.params.get("language")
+        if locale == "zh-HK":
+            body = _success("你好呀", 0.92, display_text="你好呀")
+        elif locale == "zh-CN":
+            body = _success("嗯", 0.2, display_text="嗯")
+        else:
+            body = _success("hello", 0.1, display_text="hello")
+        return httpx.Response(200, json=body)
+
+    spec = AsrLangSpec(mode="auto", lang=None, candidates=("yue", "en", "zh"))
+    async with _asr(handler) as asr:
+        result = await asr.transcribe(WAV, spec, [])
+
+    assert any("transcriptions:transcribe" in r.url.path for r in seen)
+    short = [r for r in seen if "conversation/cognitiveservices" in r.url.path]
+    assert len(short) == 3
+    assert result.text == "你好呀"
+    assert result.lang == "yue"
+    assert result.confidence == pytest.approx(0.92)
+
+
+@pytest.mark.asyncio
+async def test_auto_remembers_fast_not_supported():
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if "transcriptions:transcribe" in request.url.path:
+            return httpx.Response(
+                400,
+                json={
+                    "code": "InvalidRequest",
+                    "message": "Fast transcription is not supported in this region.",
+                },
+            )
+        if request.url.params.get("language") == "zh-HK":
+            return httpx.Response(200, json=_success("你好呀", 0.92, display_text="你好呀"))
+        return httpx.Response(200, json=_success("嗯", 0.2, display_text="嗯"))
+
+    spec = AsrLangSpec(mode="auto", lang=None, candidates=("yue", "en", "zh"))
+    async with _asr(handler) as asr:
+        first = await asr.transcribe(WAV, spec, [])
+        seen.clear()
+        second = await asr.transcribe(WAV, spec, [])
+
+    assert not any("transcriptions:transcribe" in r.url.path for r in seen)
+    assert sorted(r.url.params.get("language") for r in seen) == ["en-HK", "zh-CN", "zh-HK"]
+    assert (second.text, second.lang, second.confidence) == (
+        first.text,
+        first.lang,
+        first.confidence,
+    )
+
+
+@pytest.mark.asyncio
+async def test_auto_retries_throttled_locale_instead_of_dropping_it(monkeypatch):
+    from app.providers import asr_azure
+
+    monkeypatch.setattr(asr_azure, "THROTTLE_RETRY_DELAY_S", 0)
+    zh_cn_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal zh_cn_calls
+        if "transcriptions:transcribe" in request.url.path:
+            return httpx.Response(
+                400, json={"message": "Fast transcription is not supported."}
+            )
+        locale = request.url.params.get("language")
+        if locale == "zh-CN":
+            zh_cn_calls += 1
+            if zh_cn_calls == 1:
+                return httpx.Response(429, json={"error": "Too many requests"})
+            return httpx.Response(
+                200, json=_success("我希望预约", 0.95, display_text="我希望预约。")
+            )
+        if locale == "zh-HK":
+            return httpx.Response(
+                200, json=_success("我希望預約", 0.9, display_text="我希望預約。")
+            )
+        return httpx.Response(200, json=_success("", 0.0, display_text=""))
+
+    spec = AsrLangSpec(mode="auto", lang=None, candidates=("yue", "en", "zh"))
+    async with _asr(handler) as asr:
+        result = await asr.transcribe(WAV, spec, [])
+
+    assert zh_cn_calls == 2
+    assert (result.text, result.lang) == ("我希望预约。", "zh")
+
+
+@pytest.mark.asyncio
+async def test_without_injected_client_one_pooled_client_is_reused(monkeypatch):
+    from app.providers import asr_azure
+
+    handler, seen = _capture(_success("a", 1, display_text="a"))
+    created: list[dict] = []
+    real_client = httpx.AsyncClient
+
+    def fake_client(**kwargs):
+        created.append(kwargs)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_client)
+    asr = AzureASR(api_key="test-key", region="eastasia")
+    spec = AsrLangSpec(mode="fixed", lang="yue")
+    await asr.transcribe(WAV, spec, [])
+    await asr.transcribe(WAV, spec, [])
+    await asr._owned_client.aclose()
+
+    assert len(seen) == 2
+    assert len(created) == 1
+    assert created[0]["limits"].keepalive_expiry == asr_azure.KEEPALIVE_EXPIRY_S
+
+
+@pytest.mark.asyncio
 async def test_auto_without_a_locale_is_empty_english():
     handler, seen = _capture({"combinedPhrases": [{"text": "noise"}], "phrases": []})
     spec = AsrLangSpec(mode="auto", lang=None, candidates=())
