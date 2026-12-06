@@ -22,6 +22,9 @@ class AudioPlayer {
   private isPlaying = false;
   private interrupted = false;
   private resumeHandler: (() => void) | null = null;
+  // Views call initialize() on mount and release() on unmount; a leaked
+  // subscription decodes every frame twice and replays the first chunk.
+  private unsubscribeBinary: (() => void) | null = null;
 
   async initialize(): Promise<void> {
     if (this.audioContext) return;
@@ -48,7 +51,8 @@ class AudioPlayer {
     document.addEventListener("keydown", this.resumeHandler);
 
     // Subscribe to binary frames from server
-    getWSClient().onBinary((header, payload) => {
+    this.unsubscribeBinary?.();
+    this.unsubscribeBinary = getWSClient().onBinary((header, payload) => {
       if (header.kind === KIND_SERVER_AUDIO) {
         this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
       }
@@ -207,6 +211,8 @@ class AudioPlayer {
   release(): void {
     this.stop();
     this.removeResumeListener();
+    this.unsubscribeBinary?.();
+    this.unsubscribeBinary = null;
 
     if (this.audioContext) {
       this.audioContext.close();
