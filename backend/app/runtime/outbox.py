@@ -16,22 +16,35 @@ logger = logging.getLogger(__name__)
 
 
 class Outbox:
-    """Single writer for WebSocket messages (JSON and binary).
+    """Multi-client writer for WebSocket messages (JSON and binary).
 
     All outbound messages for a session must go through this queue
-    to maintain ordering and prevent concurrent writes.
+    to maintain ordering and prevent concurrent writes. Supports
+    broadcasting to multiple WebSocket connections for the same session.
     """
 
-    def __init__(self, websocket: WebSocket):
+    def __init__(self, websocket: WebSocket | None = None):
         """Initialize the outbox.
 
         Args:
-            websocket: The WebSocket connection to write to.
+            websocket: Initial WebSocket connection (optional for multi-client mode).
         """
-        self._ws = websocket
+        self._websockets: list[WebSocket] = [websocket] if websocket else []
         self._queue: asyncio.Queue[bytes | str] = asyncio.Queue()
         self._worker_task: asyncio.Task | None = None
         self._closed = False
+
+    def add_websocket(self, ws: WebSocket) -> None:
+        """Add a WebSocket client to this outbox."""
+        if ws not in self._websockets:
+            self._websockets.append(ws)
+            logger.info(f"Added WebSocket to outbox (total: {len(self._websockets)})")
+
+    def remove_websocket(self, ws: WebSocket) -> None:
+        """Remove a WebSocket client from this outbox."""
+        if ws in self._websockets:
+            self._websockets.remove(ws)
+            logger.info(f"Removed WebSocket from outbox (remaining: {len(self._websockets)})")
 
     def start(self) -> None:
         """Start the worker task."""
@@ -51,7 +64,7 @@ class Outbox:
         await self._queue.put(data)
 
     async def _worker(self) -> None:
-        """Worker loop: dequeue and send messages in order."""
+        """Worker loop: dequeue and broadcast messages to all clients."""
         try:
             while not self._closed:
                 try:
@@ -59,16 +72,20 @@ class Outbox:
                 except asyncio.TimeoutError:
                     continue
 
-                try:
-                    if isinstance(msg, bytes):
-                        await self._ws.send_bytes(msg)
-                    else:
-                        await self._ws.send_text(msg)
-                except Exception as e:
-                    logger.error(f"Outbox send failed: {e}")
-                    # Connection broken, stop sending
-                    self._closed = True
-                    break
+                dead_sockets = []
+                for ws in self._websockets:
+                    try:
+                        if isinstance(msg, bytes):
+                            await ws.send_bytes(msg)
+                        else:
+                            await ws.send_text(msg)
+                    except Exception as e:
+                        logger.error(f"Failed to send to WebSocket: {e}")
+                        dead_sockets.append(ws)
+
+                # Clean up dead connections
+                for ws in dead_sockets:
+                    self.remove_websocket(ws)
 
         except asyncio.CancelledError:
             logger.debug("Outbox worker cancelled")

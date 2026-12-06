@@ -1,0 +1,149 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="390" height="844" viewBox="0 0 390 844" role="img" aria-labelledby="title desc">
+  <title id="title">VoiceDesk patient voice AI interaction</title>
+  <desc id="desc">Voice and text chat with visible AI reply, audio playback, and appointment confirmation.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#dcf3ed"/>
+      <stop offset=".55" stop-color="#f8fbfa"/>
+      <stop offset="1" stop-color="#edf6f4"/>
+    </linearGradient>
+    <linearGradient id="brand" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#25aa95"/>
+      <stop offset="1" stop-color="#087268"/>
+    </linearGradient>
+    <filter id="shadow" x="-25%" y="-25%" width="150%" height="170%">
+      <feDropShadow dx="0" dy="6" stdDeviation="9" flood-color="#174b43" flood-opacity=".11"/>
+    </filter>
+    <filter id="micShadow" x="-70%" y="-70%" width="240%" height="240%">
+      <feDropShadow dx="0" dy="8" stdDeviation="12" flood-color="#08766b" flood-opacity=".28"/>
+    </filter>
+    <style>
+      .font { font-family: Inter, "PingFang SC", "Microsoft YaHei", sans-serif; }
+      .dark { fill: #112d29; }
+      .muted { fill: #6f8581; }
+    </style>
+  </defs>
+  <rect width="390" height="844" fill="url(#bg)"/>
+  <circle cx="343" cy="72" r="95" fill="#9edfd1" opacity=".17"/>
+  <circle cx="30" cy="450" r="110" fill="#cfece6" opacity=".22"/>
+
+  <!-- Header -->
+  <g transform="translate(22 22)">
+    <rect width="32" height="32" rx="9" fill="#0f766e"/>
+    <rect x="12.5" y="5" width="7" height="22" rx="3.5" fill="#fff"/>
+    <rect x="5" y="12.5" width="22" height="7" rx="3.5" fill="#fff"/>
+    <text x="43" y="23" class="font" fill="#0b534c" font-size="21" font-weight="750">VoiceDesk</text>
+  </g>
+  <text x="22" y="91" class="font dark" font-size="27" font-weight="760">AI &#x9884;&#x7EA6;&#x52A9;&#x624B;</text>
+  <circle cx="282" cy="82" r="4" fill="#10b981"/>
+  <text x="292" y="86" class="font muted" font-size="10.5">&#x5DF2;&#x8FDE;&#x63A5;</text>
+  <rect x="330" y="66" width="42" height="29" rx="14.5" fill="#fff" stroke="#d4e4e0"/>
+  <text x="341" y="85" class="font" fill="#0f766e" font-size="11.5" font-weight="750">&#x7CA4;</text>
+  <text x="357" y="85" class="font muted" font-size="10.5">&#x666E;</text>
+
+  <!-- Conversation card -->
+  <g filter="url(#shadow)">
+    <rect x="18" y="108" width="354" height="300" rx="24" fill="#fff" fill-opacity=".95"/>
+  </g>
+  <text x="38" y="137" class="font dark" font-size="13" font-weight="750">&#x5BF9;&#x8BDD;</text>
+  <circle cx="324" cy="132" r="3" fill="#10b981"/>
+  <text x="334" y="136" class="font muted" font-size="10">AI &#x5728;&#x7EBF;</text>
+
+  <rect x="142" y="151" width="209" height="43" rx="17" fill="#0f766e"/>
+  <text x="160" y="177" class="font" fill="#fff" font-size="14" font-weight="650">&#x6211;&#x60F3;&#x9884;&#x7EA6;&#x9648;&#x533B;&#x751F;</text>
+  <g transform="translate(313 162)" fill="none" stroke="#d2fff7" stroke-width="1.4" stroke-linecap="round">
+    <rect x="0" y="0" width="7" height="12" rx="3.5"/>
+    <path d="M-3 7c0 6 13 6 13 0M3.5 13v4M0 17h7"/>
+  </g>
+  <text x="327" y="178" class="font" fill="#d2fff7" font-size="8.5">00:05</text>
+
+  <rect x="38" y="207" width="278" height="105" rx="18" fill="#eaf7f4" stroke="#c6e4dd"/>
+  <circle cx="61" cy="233" r="14" fill="#fff"/>
+  <g transform="translate(54 226)" fill="none" stroke="#0f766e" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M0 5h4l5-4v12l-5-4H0z"/>
+    <path d="M12 4c2 2 2 4 0 6M15 1c4 4 4 8 0 12"/>
+  </g>
+  <text x="83" y="231" class="font dark" font-size="13.5" font-weight="620">&#x597D;&#x7684;&#xFF0C;&#x9648;&#x533B;&#x751F;&#x4E0B;&#x5468;&#x4E8C;&#x6709;&#x7A7A;&#x6863;&#x3002;</text>
+  <text x="83" y="252" class="font dark" font-size="13.5" font-weight="620">&#x60A8;&#x60F3;&#x9884;&#x7EA6;&#x51E0;&#x70B9;&#xFF1F;</text>
+  <g transform="translate(84 269)" fill="#20a38e">
+    <rect x="0" y="8" width="2.5" height="7" rx="1"/><rect x="6" y="4" width="2.5" height="15" rx="1"/>
+    <rect x="12" y="1" width="2.5" height="21" rx="1"/><rect x="18" y="6" width="2.5" height="11" rx="1"/>
+    <rect x="24" y="3" width="2.5" height="17" rx="1"/><rect x="30" y="0" width="2.5" height="23" rx="1"/>
+    <rect x="36" y="5" width="2.5" height="13" rx="1"/><rect x="42" y="7" width="2.5" height="9" rx="1"/>
+    <rect x="48" y="2" width="2.5" height="19" rx="1"/><rect x="54" y="6" width="2.5" height="11" rx="1"/>
+    <rect x="60" y="8" width="2.5" height="7" rx="1"/><rect x="66" y="4" width="2.5" height="15" rx="1"/>
+  </g>
+  <text x="165" y="285" class="font" fill="#0f766e" font-size="10.5" font-weight="700">&#x6B63;&#x5728;&#x64AD;&#x653E;</text>
+  <text x="229" y="285" class="font muted" font-size="9.5">0:03 / 0:08</text>
+
+  <rect x="181" y="324" width="170" height="38" rx="15" fill="#f1f5f4" stroke="#d9e5e2"/>
+  <text x="198" y="348" class="font dark" font-size="13.5" font-weight="620">&#x4E0B;&#x5348;&#x4E09;&#x70B9;&#x53EF;&#x4EE5;&#x5417;&#xFF1F;</text>
+  <text x="326" y="356" class="font muted" font-size="8.5">&#x6587;&#x5B57;</text>
+  <rect x="38" y="373" width="313" height="25" rx="12.5" fill="#f8faf9" stroke="#d9e5e2"/>
+  <text x="53" y="390" class="font" fill="#92a29f" font-size="11.5">&#x8F93;&#x5165;&#x6587;&#x5B57;&#x2026;</text>
+  <circle cx="335" cy="385.5" r="10.5" fill="#0f766e"/>
+  <path d="M330 381.5l10 4-10 4 2-4z" fill="#fff"/>
+
+  <!-- Voice control -->
+  <circle cx="195" cy="497" r="74" fill="none" stroke="#2bb49e" stroke-opacity=".08" stroke-width="10"/>
+  <circle cx="195" cy="497" r="61" fill="none" stroke="#2bb49e" stroke-opacity=".16" stroke-width="8"/>
+  <circle cx="195" cy="497" r="50" fill="url(#brand)" filter="url(#micShadow)"/>
+  <g transform="translate(179 476)" fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round">
+    <rect x="8" y="0" width="16" height="28" rx="8"/>
+    <path d="M2 19c0 18 28 18 28 0M16 36v8M9 44h14"/>
+  </g>
+  <text x="195" y="579" text-anchor="middle" class="font dark" font-size="17" font-weight="760">&#x70B9;&#x6309;&#x8BF4;&#x8BDD;</text>
+  <text x="195" y="598" text-anchor="middle" class="font muted" font-size="10.5">&#x4E5F;&#x53EF;&#x4EE5;&#x76F4;&#x63A5;&#x8F93;&#x5165;&#x6587;&#x5B57; &#xB7; &#x652F;&#x6301;&#x7CA4;&#x8BED; / &#x666E;&#x901A;&#x8BDD; / EN</text>
+
+  <!-- Appointment card -->
+  <g filter="url(#shadow)">
+    <rect x="35" y="619" width="320" height="111" rx="20" fill="#fff"/>
+  </g>
+  <rect x="53" y="637" width="35" height="35" rx="11" fill="#e5f6f2"/>
+  <path d="M62 649h17v14H62zM62 653h17M66 645v7M75 645v7" fill="none" stroke="#0f766e" stroke-width="1.6" stroke-linecap="round"/>
+  <text x="100" y="651" class="font" fill="#0f766e" font-size="11" font-weight="750">&#x5F85;&#x786E;&#x8BA4; &#xB7; &#x9884;&#x7EA6;</text>
+  <text x="100" y="672" class="font dark" font-size="14.5" font-weight="760">12 &#x6708; 09 &#x65E5; &#xB7; &#x5468;&#x4E8C; 14:30</text>
+  <text x="100" y="691" class="font muted" font-size="10.5">&#x9648;&#x533B;&#x751F; &#xB7; &#x5185;&#x79D1; &#xB7; &#x5C16;&#x6C99;&#x5480;&#x8BCA;&#x6240;</text>
+  <rect x="53" y="698" width="142" height="25" rx="12.5" fill="#0f766e"/>
+  <text x="124" y="715" text-anchor="middle" class="font" fill="#fff" font-size="11" font-weight="700">&#x786E;&#x8BA4;&#x9884;&#x7EA6;</text>
+  <rect x="205" y="698" width="132" height="25" rx="12.5" fill="#fff" stroke="#0f766e"/>
+  <text x="271" y="715" text-anchor="middle" class="font" fill="#0f766e" font-size="11" font-weight="700">&#x4FEE;&#x6539;&#x65F6;&#x95F4;</text>
+
+  <!-- Quick actions -->
+  <g class="font" fill="#425b57" font-size="10.5">
+    <rect x="24" y="744" width="77" height="28" rx="14" fill="#fff" stroke="#d8e6e3"/>
+    <text x="62.5" y="762" text-anchor="middle">&#x9884;&#x7EA6;&#x95E8;&#x8BCA;</text>
+    <rect x="108" y="744" width="59" height="28" rx="14" fill="#fff" stroke="#d8e6e3"/>
+    <text x="137.5" y="762" text-anchor="middle">&#x6539;&#x7EA6;</text>
+    <rect x="174" y="744" width="70" height="28" rx="14" fill="#fff" stroke="#d8e6e3"/>
+    <text x="209" y="762" text-anchor="middle">&#x67E5;&#x62A5;&#x544A;</text>
+    <rect x="251" y="744" width="91" height="28" rx="14" fill="#fff" stroke="#d8e6e3"/>
+    <text x="296.5" y="762" text-anchor="middle">&#x8054;&#x7CFB;&#x524D;&#x53F0;</text>
+  </g>
+
+  <!-- Tab bar -->
+  <rect x="0" y="786" width="390" height="58" fill="#fff" fill-opacity=".97"/>
+  <path d="M0 786h390" stroke="#dce8e6"/>
+  <g class="font" font-size="9.5" text-anchor="middle">
+    <g transform="translate(50 799)" fill="#0f766e">
+      <path d="M-9 9L0 1l9 8v10H3v-6h-6v6h-6z"/>
+      <text x="0" y="34" fill="#0f766e" font-weight="700">&#x9996;&#x9875;</text>
+    </g>
+    <g transform="translate(126 799)" fill="none" stroke="#91a29f" stroke-width="1.5">
+      <rect x="-8" y="4" width="16" height="15" rx="2"/><path d="M-8 9h16M-4 1v6M4 1v6"/>
+      <text x="0" y="34" fill="#718580" stroke="none">&#x9884;&#x7EA6;</text>
+    </g>
+    <g transform="translate(200 800)" fill="none" stroke="#91a29f" stroke-width="1.5">
+      <path d="M-9 6c-3 4-3 8 0 12M-4 8c-2 2-2 6 0 8M9 6c3 4 3 8 0 12M4 8c2 2 2 6 0 8M0 5v14"/>
+      <text x="0" y="33" fill="#718580" stroke="none">&#x8BED;&#x97F3;</text>
+    </g>
+    <g transform="translate(270 799)" fill="none" stroke="#91a29f" stroke-width="1.5">
+      <rect x="-8" y="2" width="16" height="19" rx="2"/><path d="M-4 7h8M-4 11h8M-4 15h5"/>
+      <text x="0" y="34" fill="#718580" stroke="none">&#x75C5;&#x5386;</text>
+    </g>
+    <g transform="translate(340 799)" fill="none" stroke="#91a29f" stroke-width="1.5">
+      <circle cx="0" cy="7" r="5"/><path d="M-8 21c1-8 15-8 16 0"/>
+      <text x="0" y="34" fill="#718580" stroke="none">&#x6211;&#x7684;</text>
+    </g>
+  </g>
+</svg>

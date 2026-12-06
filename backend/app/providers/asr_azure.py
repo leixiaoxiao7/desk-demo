@@ -1,7 +1,8 @@
-"""Azure Speech short-audio ASR over REST.
+"""Azure Speech ASR over REST.
 
-Uses httpx against the regional STT host. Phrase hints are not sent: the
-short-audio REST API does not accept them.
+Fixed language uses the short-audio endpoint on the regional STT host.
+Auto language uses Fast Transcription and identifies one locale per clip
+among Cantonese, Mandarin, and English. Phrase hints are not sent.
 """
 from __future__ import annotations
 
@@ -23,16 +24,20 @@ LOCALES: dict[str, str] = {
     "en": EN_LOCALE,
     "zh": "zh-CN",
 }
+# Every auto turn submits all three. Order is not a prior from the last turn.
+AUTO_LOCALES: tuple[str, ...] = ("zh-HK", "zh-CN", "en-HK")
+FAST_API_VERSION = "2024-11-15"
 # Short-audio REST accepts at most 60 seconds of audio.
 DEFAULT_TIMEOUT_S = 15.0
 _EMPTY_STATUSES = {"NoMatch", "InitialSilenceTimeout", "BabbleTimeout"}
+_NO_LANGUAGE_CODES = {"NoLanguageIdentified", "MultipleLanguagesIdentified"}
 
 
 class AzureASR:
-    """Short-audio transcription. Auto language falls back to the first candidate."""
+    """Transcribe one clip. Auto mode identifies yue, zh, or en per request."""
 
     name = "azure_asr"
-    supports_auto_lang = False
+    supports_auto_lang = True
     supports_hints = False
 
     def __init__(
@@ -52,12 +57,83 @@ class AzureASR:
 
     async def transcribe(self, wav: bytes, spec: Any, hints: list[str]) -> AsrResult:
         """Transcribe a 16 kHz mono WAV. hints are ignored and not sent."""
-        del hints  # short-audio REST has no phrase list; callers keep them on the trace
+        del hints  # callers keep them on the trace; neither endpoint receives them
+        started = time.perf_counter()
+        if getattr(spec, "mode", None) == "auto":
+            text, lang, confidence = await self._transcribe_auto(wav)
+        else:
+            text, lang, confidence = await self._transcribe_fixed(wav, spec)
+        provider_ms = int((time.perf_counter() - started) * 1000)
+        return AsrResult(
+            text=text,
+            lang=lang,
+            confidence=confidence,
+            provider_ms=provider_ms,
+        )
+
+    async def _transcribe_fixed(self, wav: bytes, spec: Any) -> tuple[str, Lang, float | None]:
         lang = _select_lang(spec)
         locale = LOCALES[lang]
-        started = time.perf_counter()
+        response = await self._post(wav, locale)
+
+        # Fallback: if en-HK is rejected, retry with en-US
+        if lang == "en" and locale == "en-HK" and response.status_code == 400:
+            try:
+                payload = response.json()
+                if isinstance(payload, dict) and "error" in payload:
+                    locale = "en-US"
+                    response = await self._post(wav, locale)
+            except Exception:
+                pass  # Use original response if fallback fails
+
+        _raise_for_status(response, ErrorCode.ASR_FAILED)
+        text, confidence = _parse_transcript(response)
+        return text, lang, confidence
+
+    async def _transcribe_auto(self, wav: bytes) -> tuple[str, Lang, float | None]:
+        """Identify one locale among zh-HK, zh-CN, and en-HK, then transcribe."""
+        response = await self._post_auto(wav)
+        _raise_for_status(response, ErrorCode.ASR_FAILED)
+        return _parse_fast_transcript(response)
+
+    def _base_url(self) -> str:
+        if self.endpoint:
+            return self.endpoint.rstrip("/")
+        return f"https://{self.region}.stt.speech.microsoft.com"
+
+    def _cognitive_base_url(self) -> str:
+        """Fast Transcription host. The custom STT endpoint is only for fixed mode."""
+        return f"https://{self.region}.api.cognitive.microsoft.com"
+
+    async def _post(self, wav: bytes, locale: str) -> httpx.Response:
+        url = f"{self._base_url()}/speech/recognition/conversation/cognitiveservices/v1"
+        headers = {
+            "Ocp-Apim-Subscription-Key": self._api_key,
+            "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000",
+            "Accept": "application/json",
+        }
+        params = {"language": locale, "format": "detailed"}
+        return await self._send(url, params=params, headers=headers, content=wav)
+
+    async def _post_auto(self, wav: bytes) -> httpx.Response:
+        url = f"{self._cognitive_base_url()}/speechtotext/transcriptions:transcribe"
+        headers = {
+            "Ocp-Apim-Subscription-Key": self._api_key,
+            "Accept": "application/json",
+        }
+        params = {"api-version": FAST_API_VERSION}
+        definition = json.dumps({"locales": list(AUTO_LOCALES)})
+        files = {"audio": ("audio.wav", wav, "audio/wav")}
+        data = {"definition": definition}
+        return await self._send(url, params=params, headers=headers, data=data, files=files)
+
+    async def _send(self, url: str, **kwargs: Any) -> httpx.Response:
+        kwargs["timeout"] = self.timeout_s
         try:
-            response = await self._post(wav, locale)
+            if self._client is not None:
+                return await self._client.post(url, **kwargs)
+            async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+                return await client.post(url, **kwargs)
         except httpx.TimeoutException:
             raise ProviderError(
                 ErrorCode.ASR_FAILED,
@@ -71,71 +147,16 @@ class AzureASR:
                 retryable=True,
             ) from None
 
-        # Fallback: if en-HK is rejected, retry with en-US
-        if lang == "en" and locale == "en-HK" and response.status_code == 400:
-            try:
-                payload = response.json()
-                if isinstance(payload, dict) and "error" in payload:
-                    # Azure rejected en-HK; try en-US
-                    locale = "en-US"
-                    response = await self._post(wav, locale)
-            except Exception:
-                pass  # Use original response if fallback fails
-
-        _raise_for_status(response, ErrorCode.ASR_FAILED)
-        text, confidence = _parse_transcript(response)
-        provider_ms = int((time.perf_counter() - started) * 1000)
-        return AsrResult(
-            text=text,
-            lang=lang,
-            confidence=confidence,
-            provider_ms=provider_ms,
-        )
-
-    def _base_url(self) -> str:
-        if self.endpoint:
-            return self.endpoint.rstrip("/")
-        return f"https://{self.region}.stt.speech.microsoft.com"
-
-    async def _post(self, wav: bytes, locale: str) -> httpx.Response:
-        url = f"{self._base_url()}/speech/recognition/conversation/cognitiveservices/v1"
-        headers = {
-            "Ocp-Apim-Subscription-Key": self._api_key,
-            "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000",
-            "Accept": "application/json",
-        }
-        params = {"language": locale, "format": "detailed"}
-        if self._client is not None:
-            return await self._client.post(
-                url,
-                params=params,
-                headers=headers,
-                content=wav,
-                timeout=self.timeout_s,
-            )
-        async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-            return await client.post(
-                url,
-                params=params,
-                headers=headers,
-                content=wav,
-                timeout=self.timeout_s,
-            )
-
 
 def _select_lang(spec: Any) -> Lang:
     mode = spec.mode
-    if mode == "fixed":
-        lang = spec.lang
-    elif mode == "auto":
-        candidates = spec.candidates
-        lang = candidates[0] if candidates else "yue"
-    else:
+    if mode != "fixed":
         raise ProviderError(
             ErrorCode.ASR_FAILED,
             f"Unsupported ASR mode: {mode}",
             retryable=False,
         )
+    lang = spec.lang
     if lang not in LOCALES:
         raise ProviderError(
             ErrorCode.ASR_FAILED,
@@ -145,7 +166,7 @@ def _select_lang(spec: Any) -> Lang:
     return lang
 
 
-def _parse_transcript(response: httpx.Response) -> tuple[str, float | None]:
+def _read_json(response: httpx.Response) -> dict:
     try:
         payload = response.json()
     except json.JSONDecodeError:
@@ -160,6 +181,11 @@ def _parse_transcript(response: httpx.Response) -> tuple[str, float | None]:
             "Azure Speech response was not JSON",
             retryable=True,
         )
+    return payload
+
+
+def _parse_transcript(response: httpx.Response) -> tuple[str, float | None]:
+    payload = _read_json(response)
     status = payload.get("RecognitionStatus")
     if status == "Error":
         raise ProviderError(
@@ -180,6 +206,71 @@ def _parse_transcript(response: httpx.Response) -> tuple[str, float | None]:
     raw_confidence = first.get("Confidence") if isinstance(first, dict) else None
     confidence = float(raw_confidence) if raw_confidence is not None else None
     return text, confidence
+
+
+def _parse_fast_transcript(response: httpx.Response) -> tuple[str, Lang, float | None]:
+    """Map the longest phrase locale onto yue, zh, or en.
+
+    Locales outside those three, and clips with no identified language,
+    both reply in English. An unidentified clip has no transcript.
+    """
+    payload = _read_json(response)
+    if _is_no_language(payload):
+        return "", "en", None
+
+    phrases = payload.get("phrases") or []
+    winner: dict | None = None
+    winner_ms = -1
+    if isinstance(phrases, list):
+        for phrase in phrases:
+            if not isinstance(phrase, dict):
+                continue
+            locale = phrase.get("locale")
+            if not isinstance(locale, str) or not locale.strip():
+                continue
+            duration = phrase.get("durationMilliseconds")
+            duration_ms = int(duration) if isinstance(duration, (int, float)) else 0
+            if winner is None or duration_ms > winner_ms:
+                winner = phrase
+                winner_ms = duration_ms
+    if winner is None:
+        return "", "en", None
+
+    text = ""
+    combined = payload.get("combinedPhrases") or []
+    if isinstance(combined, list) and combined and isinstance(combined[0], dict):
+        raw = combined[0].get("text")
+        if isinstance(raw, str):
+            text = raw
+    if not text:
+        raw = winner.get("text")
+        text = raw if isinstance(raw, str) else ""
+    if not text.strip():
+        return "", "en", None
+
+    raw_confidence = winner.get("confidence")
+    confidence = float(raw_confidence) if isinstance(raw_confidence, (int, float)) else None
+    return text, _locale_to_lang(str(winner.get("locale"))), confidence
+
+
+def _is_no_language(payload: dict) -> bool:
+    status = payload.get("RecognitionStatus") or payload.get("recognitionStatus")
+    if status in _NO_LANGUAGE_CODES:
+        return True
+    error = payload.get("error")
+    if isinstance(error, dict) and error.get("code") in _NO_LANGUAGE_CODES:
+        return True
+    return payload.get("code") in _NO_LANGUAGE_CODES
+
+
+def _locale_to_lang(locale: str) -> Lang:
+    """zh-HK and yue-* are Cantonese. Other zh-* is Mandarin. Everything else is English."""
+    normalized = locale.strip().lower().replace("_", "-")
+    if normalized.startswith("zh-hk") or normalized.startswith("yue"):
+        return "yue"
+    if normalized.startswith("zh"):
+        return "zh"
+    return "en"
 
 
 def _raise_for_status(response: httpx.Response, code: str) -> None:

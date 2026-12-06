@@ -316,8 +316,8 @@ class TurnPipeline:
                         "lang": result.lang,
                     })
 
-                    # Store ASR result in trace
-                    turn.trace.lang["asr_spec"] = spec.lang
+                    # Store ASR result in trace. Auto has no single forced locale.
+                    turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
                     turn.trace.lang["asr_reported"] = result.lang
                     turn.trace.transcript = redact_pii(result.text)
                     asr_reported = result.lang
@@ -332,8 +332,11 @@ class TurnPipeline:
                     text = normalize_transcript(inp.text)
                     turn.trace.transcript = redact_pii(text)
 
-                # Check empty input
+                # Check empty input. Use this clip's language so an unidentified
+                # auto result does not keep playing the previous language.
                 if not text.strip(" 。，,.!?！？"):
+                    if inp.is_audio and asr_reported:
+                        speech.set_reply_lang(asr_reported)
                     await speech.say_template("asr_empty")
                     await speech.finish()
                     return

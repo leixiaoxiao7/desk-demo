@@ -27,6 +27,8 @@ import PatientView from "./views/PatientView.vue";
 import DeskView from "./views/DeskView.vue";
 import StaffView from "./views/StaffView.vue";
 import EvalView from "./views/EvalView.vue";
+import PatientVoiceView from "./views/PatientVoiceView.vue";
+import ReceptionistMonitorView from "./views/ReceptionistMonitorView.vue";
 
 const screens = [
   { hash: "/admin", label: "运营大盘" },
@@ -42,7 +44,9 @@ const views: Record<string, Component> = {
   "/admin": AdminView,
   "/doctor": DoctorView,
   "/reception": ReceptionistView,
+  "/reception/monitor": ReceptionistMonitorView,
   "/patient": PatientView,
+  "/patient/voice": PatientVoiceView,
   "/desk": DeskView,
   "/staff": StaffView,
   "/eval": EvalView,
@@ -52,14 +56,24 @@ const currentHash = ref("/admin");
 const currentView = shallowRef<Component>(AdminView);
 const loadError = ref("");
 
+/** Hash routes may carry a query (`#/patient/voice?sid=demo001`). Lookup uses the path only. */
+function hashPathAndQuery(hash: string): { path: string; query: string } {
+  const raw = hash.startsWith("#") ? hash.slice(1) : hash;
+  const q = raw.indexOf("?");
+  if (q === -1) return { path: raw, query: "" };
+  return { path: raw.slice(0, q), query: raw.slice(q) };
+}
+
 function updateView() {
-  const hash = window.location.hash.slice(1);
-  const next = views[hash] ? hash : "/admin";
+  const { path, query } = hashPathAndQuery(window.location.hash);
+  const known = Boolean(views[path]);
+  const next = known ? path : "/admin";
   currentHash.value = next;
   currentView.value = views[next];
   loadError.value = "";
-  if (window.location.hash !== `#${next}`) {
-    history.replaceState(null, "", `#${next}`);
+  const desired = `#${next}${known ? query : ""}`;
+  if (window.location.hash !== desired) {
+    history.replaceState(null, "", desired);
   }
 }
 

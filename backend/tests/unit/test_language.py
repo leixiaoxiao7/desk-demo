@@ -94,11 +94,24 @@ class TestDecideLangs:
         assert reply == "en"
 
     def test_conflict_detection(self):
-        """Conflict when ASR and heuristic disagree."""
-        # Text is clearly Cantonese but ASR said English
+        """Spoken language wins when the recognizer and the script disagree."""
         user, reply, conflict = decide_langs("auto", "en", "我係香港人", None, None)
-        assert user == "yue"  # Heuristic wins
-        assert reply == "yue"
+        assert user == "en"
+        assert reply == "en"
+        assert conflict is True
+
+    def test_spoken_mandarin_is_not_relabelled_cantonese(self):
+        """Plain Mandarin has no Cantonese particles, but ASR already said zh."""
+        user, reply, conflict = decide_langs("auto", "zh", "你好我想问一下", "en", None)
+        assert user == "zh"
+        assert reply == "zh"
+        assert conflict is True
+
+    def test_short_spoken_utterance_keeps_previous_reply(self):
+        """A short clip does not switch the reply language."""
+        user, reply, conflict = decide_langs("auto", "zh", "好", "en", None)
+        assert user == "zh"
+        assert reply == "en"
         assert conflict is True
 
     def test_stickiness_short_utterance(self):
@@ -117,7 +130,7 @@ class TestDecideLangs:
         assert reply == "yue"  # Switches from en to yue
 
     def test_priority_chain(self):
-        """Priority: heuristic > asr > prev_reply > lang_pref > yue."""
+        """Typed input with no ASR language: heuristic, then previous, preference, yue."""
         # No heuristic, no ASR, no prev, no pref → yue
         user, reply, conflict = decide_langs("auto", None, "123", None, None)
         assert user == "yue"

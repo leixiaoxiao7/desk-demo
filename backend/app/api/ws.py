@@ -8,7 +8,7 @@ import time
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status
 
 from app.config import settings
 from app.deps import get_deps
@@ -60,7 +60,10 @@ class RateLimiter:
 
 
 @router.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket):
+async def websocket_endpoint(
+    websocket: WebSocket,
+    sid: str | None = Query(None, description="Session ID for multi-client sharing")
+):
     """WebSocket endpoint for voice desk sessions."""
     await websocket.accept()
 
@@ -179,15 +182,19 @@ async def websocket_endpoint(websocket: WebSocket):
 
                 hello_received = True
 
+                # Prioritize URL parameter for session_id
+                requested_session_id = sid or payload.session_id
+
                 # Check for session resume
-                requested_session_id = payload.session_id
                 if requested_session_id:
                     existing = _registry.get_detached(requested_session_id)
                     if existing:
                         # Resume session
                         session = existing
                         _registry.register(requested_session_id, session)
-                        session.outbox = outbox  # Update outbox to new connection
+
+                        # Add this WebSocket to the session's outbox
+                        session.outbox.add_websocket(websocket)
 
                         logger.info(f"Session {requested_session_id} resumed")
 
@@ -581,9 +588,14 @@ async def websocket_endpoint(websocket: WebSocket):
     except Exception as e:
         logger.exception(f"WebSocket error: {e}")
     finally:
-        # Detach session (keep it for resume)
+        # Remove this WebSocket from the outbox
         if session:
-            await _registry.detach(session.state.session_id)
+            session.outbox.remove_websocket(websocket)
+
+            # Only detach if no more clients connected
+            if len(session.outbox._websockets) == 0:
+                await _registry.detach(session.state.session_id)
+                logger.info(f"Session {session.state.session_id} detached (no clients)")
 
 
 async def shutdown_registry():

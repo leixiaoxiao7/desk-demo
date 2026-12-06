@@ -373,6 +373,23 @@ export function deleteMemory(itemId: string): void {
 }
 
 /**
+ * Get current session ID from state.
+ */
+export function getSessionId(): string | null {
+  return state.helloAck?.sessionId || null;
+}
+
+/**
+ * Determine current role based on route.
+ */
+export function getSessionRole(): 'patient' | 'receptionist' | 'debug' {
+  const hash = window.location.hash;
+  if (hash.includes('/patient')) return 'patient';
+  if (hash.includes('/reception')) return 'receptionist';
+  return 'debug';
+}
+
+/**
  * Send playback_done event (for T19 audio playback).
  */
 export function sendPlaybackDone(turnNo: number, firstAudioMs: number, interrupted: boolean): void {

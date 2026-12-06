@@ -21,6 +21,16 @@ const RECONNECT_BASE_MS = 1000;
 const RECONNECT_MAX_MS = 10000;
 const RECONNECT_BACKOFF = 1.5;
 
+/** `?sid=` before the hash, or inside it (`#/patient/voice?sid=demo001`). */
+function readUrlSessionId(): string | null {
+  const fromSearch = new URLSearchParams(location.search).get("sid");
+  if (fromSearch) return fromSearch;
+  const raw = location.hash.startsWith("#") ? location.hash.slice(1) : location.hash;
+  const q = raw.indexOf("?");
+  if (q === -1) return null;
+  return new URLSearchParams(raw.slice(q + 1)).get("sid");
+}
+
 export class WSClient {
   private ws: WebSocket | null = null;
   private url: string;
@@ -34,7 +44,16 @@ export class WSClient {
   constructor() {
     // Connect to /ws, proxied by Vite to ws://localhost:8000/ws
     const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-    this.url = `${protocol}//${location.host}/ws`;
+
+    const urlSessionId = readUrlSessionId();
+
+    if (urlSessionId) {
+      // Add sid parameter to WebSocket URL for multi-client sharing
+      this.url = `${protocol}//${location.host}/ws?sid=${encodeURIComponent(urlSessionId)}`;
+      console.log('[WSClient] Using session from URL:', urlSessionId);
+    } else {
+      this.url = `${protocol}//${location.host}/ws`;
+    }
   }
 
   /**
@@ -164,10 +183,14 @@ export class WSClient {
 
   /**
    * Send hello as the first message after connection.
-   * Includes session_id from sessionStorage if present for session resume.
+   * Includes session_id from URL parameter (priority) or sessionStorage for session resume.
    */
   private sendHello(langMode: string): void {
-    const sessionId = sessionStorage.getItem("voice_desk_session_id");
+    // Priority: URL parameter > sessionStorage
+    const urlSessionId = readUrlSessionId();
+    const storedSessionId = sessionStorage.getItem("voice_desk_session_id");
+    const sessionId = urlSessionId || storedSessionId;
+
     const payload: Record<string, any> = {
       lang_mode: langMode,
       client: {

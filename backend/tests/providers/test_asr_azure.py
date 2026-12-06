@@ -90,29 +90,105 @@ async def test_fixed_locale_and_transcript(lang, locale):
     assert result.provider_ms >= 0
 
 
+def _fast(
+    text: str,
+    locale: str,
+    confidence: float,
+    *,
+    duration: int = 1000,
+    phrases: list[dict] | None = None,
+) -> dict:
+    if phrases is None:
+        phrases = [
+            {
+                "text": text,
+                "locale": locale,
+                "confidence": confidence,
+                "durationMilliseconds": duration,
+            }
+        ]
+    return {
+        "durationMilliseconds": duration,
+        "combinedPhrases": [{"text": text}],
+        "phrases": phrases,
+    }
+
+
 @pytest.mark.asyncio
-async def test_auto_uses_first_candidate_and_nbest_display():
-    """Detailed format puts the text on NBest[0].Display when DisplayText is absent."""
-    handler, seen = _capture(_success("book a checkup", 0.5))
-    spec = AsrLangSpec(mode="auto", lang=None, candidates=("en", "zh"), prior="yue")
+@pytest.mark.parametrize(
+    ("locale", "lang"),
+    [("zh-HK", "yue"), ("zh-CN", "zh"), ("en-HK", "en"), ("ja-JP", "en"), ("yue-CN", "yue")],
+)
+async def test_auto_identifies_locale_and_keeps_all_candidates(locale, lang):
+    """Auto always submits zh-HK, zh-CN, and en-HK, including after an English turn."""
+    text = "こんにちは" if locale == "ja-JP" else "你好"
+    handler, seen = _capture(_fast(text, locale, 0.91))
+    spec = AsrLangSpec(mode="auto", lang=None, candidates=("yue", "en", "zh"), prior="en")
+    async with _asr(handler) as asr:
+        result = await asr.transcribe(WAV, spec, ["曾醫生"])
+
+    request = seen[0]
+    assert request.url.host == "eastasia.api.cognitive.microsoft.com"
+    assert request.url.path == "/speechtotext/transcriptions:transcribe"
+    assert request.url.params["api-version"] == "2024-11-15"
+    assert request.headers["Ocp-Apim-Subscription-Key"] == "test-key"
+    assert "language" not in request.url.params
+    body = request.content
+    assert b'"zh-HK"' in body
+    assert b'"zh-CN"' in body
+    assert b'"en-HK"' in body
+    assert WAV in body
+    assert "曾" not in body.decode("utf-8", errors="replace")
+    assert "test-key" not in str(request.url)
+    assert result.text == text
+    assert result.lang == lang
+    assert result.confidence == pytest.approx(0.91)
+
+
+@pytest.mark.asyncio
+async def test_auto_uses_longest_phrase_locale():
+    handler, _seen = _capture(
+        _fast(
+            "hello 我想预约",
+            "zh-CN",
+            0.4,
+            phrases=[
+                {
+                    "text": "hello",
+                    "locale": "en-HK",
+                    "confidence": 0.99,
+                    "durationMilliseconds": 200,
+                },
+                {
+                    "text": "我想预约",
+                    "locale": "zh-CN",
+                    "confidence": 0.4,
+                    "durationMilliseconds": 1800,
+                },
+            ],
+        )
+    )
+    spec = AsrLangSpec(mode="auto", lang=None, candidates=("yue", "en", "zh"))
     async with _asr(handler) as asr:
         result = await asr.transcribe(WAV, spec, [])
 
-    assert seen[0].url.params["language"] == "en-HK"
-    assert result.text == "book a checkup"
-    assert result.lang == "en"
-    assert result.confidence == pytest.approx(0.5)
+    assert result.text == "hello 我想预约"
+    assert result.lang == "zh"
+    assert result.confidence == pytest.approx(0.4)
 
 
 @pytest.mark.asyncio
-async def test_auto_without_candidates_defaults_to_yue():
-    handler, seen = _capture(_success("嗯", 0.2, display_text="嗯"))
+async def test_auto_without_a_locale_is_empty_english():
+    handler, seen = _capture({"combinedPhrases": [{"text": "noise"}], "phrases": []})
     spec = AsrLangSpec(mode="auto", lang=None, candidates=())
-    async with _asr(handler) as asr:
+    async with _asr(handler, endpoint="https://speech.example.test/custom/") as asr:
         result = await asr.transcribe(WAV, spec, [])
 
-    assert seen[0].url.params["language"] == "zh-HK"
-    assert result.lang == "yue"
+    assert seen[0].url.host == "eastasia.api.cognitive.microsoft.com"
+    assert b'"zh-HK"' in seen[0].content
+    assert result.text == ""
+    assert result.lang == "en"
+    assert result.confidence is None
 
 
 @pytest.mark.asyncio
@@ -214,7 +290,7 @@ def test_factory_builds_azure_asr_without_network():
     asr = ProviderFactory(settings).create_asr()
     assert isinstance(asr, AzureASR)
     assert asr.name == "azure_asr"
-    assert asr.supports_auto_lang is False
+    assert asr.supports_auto_lang is True
     assert asr.supports_hints is False
     assert asr.region == "eastasia"
 

@@ -111,28 +111,34 @@ def decide_langs(
         - conflict: True if ASR and heuristic disagree
 
     Stickiness rule: Short utterances don't change reply language.
-    Priority: heuristic > asr_reported > prev_reply > lang_pref > "yue"
+    Spoken auto turns follow asr_reported. Typed turns (no ASR language)
+    use heuristic > prev_reply > lang_pref > "yue".
     """
     # User explicitly selected a language
     if lang_mode != "auto":
         return lang_mode, lang_mode, False
 
-    # Detect from text
+    # Detect from text. Used for typed input, and only as a conflict flag
+    # once the recognizer has reported a spoken language.
     heuristic = detect_lang(text)
 
-    # Check for conflict between ASR and heuristic
     conflict = (
         asr_reported is not None
         and heuristic is not None
         and asr_reported != heuristic
     )
 
-    # Determine user language (prefer text evidence over ASR report)
-    user = heuristic or asr_reported or prev_reply or lang_pref or "yue"
+    # The recognizer heard the audio. Plain Mandarin has no Cantonese
+    # particles, so the character heuristic must not override it.
+    if asr_reported is not None:
+        if is_short(text) and prev_reply:
+            return asr_reported, prev_reply, conflict
+        return asr_reported, asr_reported, conflict
+
+    user = heuristic or prev_reply or lang_pref or "yue"
 
     # Short utterances: keep previous reply language (stickiness)
     if is_short(text) and prev_reply:
         return user, prev_reply, conflict
 
-    # Normal case: reply in detected language
     return user, user, conflict
