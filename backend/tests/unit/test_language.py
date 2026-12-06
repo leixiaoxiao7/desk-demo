@@ -1,7 +1,13 @@
 """Tests for language detection and reply language selection."""
 import pytest
 
-from app.voice.language import correct_asr_lang, decide_langs, detect_lang, is_short
+from app.voice.language import (
+    correct_asr_lang,
+    decide_langs,
+    detect_lang,
+    detect_switch_request,
+    is_short,
+)
 
 
 class TestCorrectAsrLang:
@@ -259,4 +265,36 @@ class TestDecideLangs:
     def test_asr_yue_bare_greeting_no_flip(self):
         """ASR said Cantonese; a bare neutral greeting gives no Mandarin evidence."""
         user, reply, _ = decide_langs("auto", "yue", "你好", None, None)
+        assert (user, reply) == ("yue", "yue")
+
+    def test_switch_request_mandarin_traditional(self):
+        """Production case: caller asks for Mandarin in Traditional script."""
+        user, reply, conflict = decide_langs(
+            "auto", "yue", "你可以用普通話回覆我嗎？", "yue", None
+        )
+        assert (user, reply) == ("zh", "zh")
+        assert conflict is False
+
+    def test_switch_request_mandarin_simplified(self):
+        user, reply, _ = decide_langs("auto", None, "请用普通话回复我", "yue", None)
+        assert (user, reply) == ("zh", "zh")
+
+    def test_switch_request_english(self):
+        user, reply, _ = decide_langs("auto", "yue", "Can you speak English?", "yue", None)
+        assert (user, reply) == ("en", "en")
+
+    def test_switch_request_cantonese(self):
+        user, reply, _ = decide_langs("auto", None, "可唔可以講廣東話呀？", "zh", None)
+        assert (user, reply) == ("yue", "yue")
+
+    def test_switch_request_beats_stickiness(self):
+        """An explicit request unlocks a conversation stuck on the prior language."""
+        user, reply, _ = decide_langs("auto", "zh", "你可以用普通話回覆我嗎？", "yue", None)
+        assert (user, reply) == ("zh", "zh")
+
+    def test_language_mention_without_verb_no_switch(self):
+        """Talking *about* a language is not a switch request."""
+        assert detect_switch_request("普通話好難學") is None
+        # Falls through to the normal heuristic path (Traditional 話 → yue).
+        user, reply, _ = decide_langs("auto", None, "普通話好難學", "yue", None)
         assert (user, reply) == ("yue", "yue")

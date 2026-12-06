@@ -200,6 +200,37 @@ def is_short(text: str) -> bool:
     return cjk_count < 4 and latin_words < 3
 
 
+# Language names a caller can use to ask the desk to switch languages.
+_LANG_NOUNS: tuple[tuple[Lang, tuple[str, ...]], ...] = (
+    ("zh", ("普通話", "普通话", "國語", "国语", "華語", "华语", "mandarin")),
+    ("yue", ("廣東話", "广东话", "粵語", "粤语", "cantonese")),
+    ("en", ("英文", "英語", "英语", "english")),
+)
+# Verbs that turn a language mention into a request addressed to the desk.
+# A bare mention ("普通話好難") without one of these never switches.
+_SWITCH_VERBS = (
+    "用", "講", "讲", "說", "说", "回覆", "回复", "答", "轉", "转", "換", "换",
+    "reply", "speak", "switch", "answer", "use", "talk",
+)
+
+
+def detect_switch_request(text: str) -> Lang | None:
+    """Detect an explicit caller request to switch the reply language.
+
+    "你可以用普通話回覆我嗎" → zh; "please speak English" → en;
+    "可唔可以講廣東話" → yue. A language name alone, without a request
+    verb, returns None so quotes and questions about languages do not
+    switch anything.
+    """
+    lowered = text.lower()
+    if not any(v in lowered for v in _SWITCH_VERBS):
+        return None
+    for lang, nouns in _LANG_NOUNS:
+        if any(n.lower() in lowered for n in nouns):
+            return lang
+    return None
+
+
 def decide_langs(
     lang_mode: LangMode,
     asr_reported: Lang | None,
@@ -229,6 +260,13 @@ def decide_langs(
     # User explicitly selected a language
     if lang_mode != "auto":
         return lang_mode, lang_mode, False
+
+    # Explicit switch request ("你可以用普通話回覆我嗎") beats every
+    # heuristic and the stickiness rules below: the caller just told the
+    # desk which language to use.
+    requested = detect_switch_request(text)
+    if requested is not None:
+        return requested, requested, False
 
     # Detect from text. Used for typed input, and only as a conflict flag
     # once the recognizer has reported a spoken language.
