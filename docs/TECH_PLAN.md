@@ -61,6 +61,7 @@
 | Claude Code | 后台任务的生命周期、断线后恢复会话 | §12.1 代码、§12.2 `hello` 恢复（P0 最小版） |
 | Claude Code | 给 T16 留足时间，检查点后移 | §18.6、§18.7 |
 | 终审 | v2 时间表里 T06 和它依赖的 T05 排在同一时段；G1 要求的集成测试要等 T16 才有 | §18.6 重新排了周六；G1 改成单元测试和占位管线测试 |
+| plan2（多患者并发） | `ProfileView.patient_id`；WS `?role=monitor` 与关闭码 4404；`GET /api/staff/live-sessions`；Outbox 对监看端跳过二进制 TTS | §12.1、§13.4、§13.6、§13.8、§1.4 |
 
 **没有采纳，以及原因**
 
@@ -119,6 +120,7 @@
 - 记忆分两层：要求精确的内容走确认流程，写进确认档案；偏好类的软记忆交给 Mem0。模糊的语义记忆永远不能当作身份信息，也不能直接拿来执行操作。
 - 代约：对话的人（本人）和预约对象（家人）分开记录。家人资料要单独确认授权，可以单独删除。
 - 从 GPT 方案拿来：复述 → 点击确认 → 改了内容旧确认就作废 → 可以撤销。从豆包方案拿来：知识库以外的问题拒答、流式语音、四层归因。
+- **多患者并发（plan2，P2-D1–D3）**：前台可同时监看多个在线会话（WS `role=monitor`），**不播放** TTS 音频；`session_id` 在浏览器侧按 `patient` 隔离存储；语音通话台（Desk）默认只参与自己的会话，查看其他患者会话须显式切换为监看态。
 
 ### 1.5 验收标准
 
@@ -2124,7 +2126,7 @@ class PendingAction(BaseModel):
 | 任务 | 数量 | 说明 |
 |---|---|---|
 | 接收循环 | 1 | `ws.receive()` → 按 §12.2 分派 |
-| Outbox 写者 | 1 | 唯一往 WebSocket 写数据的地方；队列里 JSON 和二进制混排，保证顺序 |
+| Outbox 写者 | 1 | 唯一往 WebSocket 写数据的地方；队列里 JSON 和二进制混排，保证顺序。标记为 **monitor** 的 socket **只收 JSON**，广播时跳过二进制 TTS 帧 |
 | 当前轮 | 最多 1 | `TurnPipeline.run()`。新的用户输入到来时，先取消当前轮，再开始新的一轮 |
 | TTS worker | 每轮 1 | 在当前轮的 `asyncio.TaskGroup` 里，随这一轮一起被取消 |
 | 后台任务 | 若干 | 记忆写入、trace 落库；放在 `session.background` 集合里。断线时最多等 2 s，然后取消 |
@@ -2158,7 +2160,7 @@ class SessionRuntime:
             await asyncio.gather(*pending, return_exceptions=True)
 ```
 
-会话注册表（`runtime/registry.py`）：WebSocket 断开时调用 `detach()`：取消当前轮，后台任务照常跑完；会话对象在注册表里再保留 `SESSION_RESUME_S`（600 s），过期才调用 `close()`。
+会话注册表（`runtime/registry.py`）：WebSocket 断开时，仅当 **participant** socket 归零（`participant_count()==0`，不含 `role=monitor` 的监看连接）才调用 `detach()`：取消当前轮，后台任务照常跑完；会话对象在注册表里再保留 `SESSION_RESUME_S`（600 s），过期才调用 `close()`。监看端接入**不会**把已 `detach` 的会话重新标为 active。
 
 ### 12.2 客户端事件分派
 
@@ -2424,12 +2426,22 @@ class ActionView(BaseModel):
     lines: list[ActionLine]          # 例如 名字：雷瀟瀟 / 寫法：雷電嘅雷，瀟灑嘅瀟 / 讀音：曾 → 增 / 記住同意：是
 
 class ProfileView(BaseModel):
+    patient_id: str | None = None      # 档案号，例如 P0002；可选，向后兼容
     preferred_call: str | None
     name: str | None
     name_en: str | None
     family: list[dict]               # [{relation, name}]
     consent_memory: bool
     lang_pref: str | None
+```
+
+下发给浏览器的 `ProfileView` **不得**包含 `phone`。服务端统一用 `profile_view_from_context(ctx)`（`protocol/views.py`）构造：`name_zh` → `name`，并带上 `patient_id`。
+
+```python
+# LiveSessionSummary — 仅 HTTP `GET /api/staff/live-sessions`，与 frontend `LiveSessionSummary` 一致
+# session_id, status ("active"|"detached"), patient_id, patient_name, preferred_call,
+# phone_last4, lang_mode, human_takeover, busy, has_pending, participants, monitors,
+# started_at_ms, last_activity_ms
 
 class MemoryView(BaseModel):
     item_id: str
@@ -2472,6 +2484,7 @@ class TurnSummary(BaseModel):
 | `GET /api/eval/latest` | 最近一次评测结果 |
 | `GET /api/kb` | 知识库文件列表和块数 |
 | `GET /api/staff/overview` | P0：`{handoffs: [{id, reason, transcript_excerpt, created_at, status}], appointments_today: [...]}`，预约只列 `created_by='assistant'`；电话只显示末 4 位。P1 加上需要核对的名字 |
+| `GET /api/staff/live-sessions` | plan2：`{sessions: LiveSessionSummary[]}`，来自内存注册表 `registry.live()`；`status` 为 `active`（有 participant）或 `detached`（仅监看或无 participant）；`phone_last4` 只返回末 4 位 |
 
 ### 13.7 环境变量（`.env.example`）
 
@@ -2500,10 +2513,21 @@ MOCK_ASR_TEXT=你好
 
 上面为了排版把几个变量写在同一行；实际的 `.env.example` 每行一个变量。
 
-### 13.8 WebSocket 安全
+### 13.8 WebSocket 连接与安全
+
+**查询参数**（`GET /ws`）：
+
+| 参数 | 说明 |
+|---|---|
+| `sid` | 可选。恢复或监看的目标 `session_id`（与 `hello.session_id` 一致） |
+| `patient` | 可选。患者门户登录档案号（例如 `P0002`）；新建会话时按患者隔离，**不得**用其他患者的 `sid` 串线 |
+| `role=monitor` | 可选。监看态：只读观察指定 `sid` 的会话。不写入注册表「保活」计数；不读写浏览器 `session_id` 存储。目标会话不存在或已 `ended` 时服务端关闭连接，**关闭码 4404**（客户端勿自动重连） |
+
+**安全与其它**
 
 - 校验 `Origin` 是否在 `ALLOWED_ORIGINS` 里；请求没有 `Origin` 头时放行（测试客户端和脚本）。
 - `session_id` 用 `secrets.token_urlsafe(16)` 生成。demo 不做登录，面试时要说明。
+- participant 浏览器侧 `session_id` 存储键：`voice_desk_session_id:<patientId \| "anon">`（plan2 P2-D2）；监看连接不使用该键。
 
 ---
 

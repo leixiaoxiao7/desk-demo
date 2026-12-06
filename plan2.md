@@ -10,7 +10,7 @@
 
 | 阶段 | 范围 | 终端 | 状态 |
 |---|---|---|---|
-| Phase 0 | 契约审批（`ProfileView.patient_id` / `?role=monitor` / `/api/staff/live-sessions` / 行为变更） | 你 | ⬜ 待批准 |
+| Phase 0 | 契约审批（`ProfileView.patient_id` / `?role=monitor` / `/api/staff/live-sessions` / 行为变更） | 你 | ✅ 已批准（`docs/TECH_PLAN.md` §12.1 / §13.4 / §13.6 / §13.8 已同步） |
 | Phase 1 | 后端：统一 profile 构建器 + 患者编号下发 | A | ⬜ 待开始 |
 | Phase 2 | 后端：监看 socket、患者隔离、实时会话列表 | A | ⬜ 待开始 |
 | Phase 3 | 前端核心：`protocol.ts` / `ws/client.ts` / `state/session.ts` / `state/liveSessions.ts` | C | ⬜ 待开始 |
@@ -99,9 +99,11 @@
 
 ---
 
-## 3. 契约变更（需你批准 — Phase 0）
+## 3. Phase 0 — 契约审批 ✅ 已批准
 
-`CLAUDE.md` 第 3 条要求改动契约前必须停下来确认。本方案需要：
+批准时间：2026-12-06。下列契约与行为变更已写入 `docs/TECH_PLAN.md`（§12.1 监看/detach、§13.4 `ProfileView`、§13.6 `live-sessions`、§13.8 WS 查询参数与 4404、§1.4 产品行为）。**Phase 1 起方可改代码。**
+
+`CLAUDE.md` 第 3 条要求的变更清单（签字备份）：
 
 | 代号 | 变更 | 说明 |
 |---|---|---|
@@ -117,6 +119,12 @@
 | (e) | **前台不再播放 TTS 音频** | 消除双重播放；前台仍可看到「正在播放」状态 |
 | (f) | **升级后旧标签页会新开一次会话** | session 存储键改为按患者隔离，旧键不再被读取，仅发生一次 |
 | (g) | **【语音通话】默认只连自己的会话**，不再自动跟随患者端 | 需点击患者 chip 才查看该患者会话；「我的通话」可切回 |
+
+**产品行为（与上表 (e)–(g) 对应，已记入 TECH_PLAN §1.4）：**
+
+- **P2-D1**：前台（Receptionist）监看多个会话时不初始化/播放 TTS，仅同步 JSON 状态与转写。
+- **P2-D2**：浏览器 `session_id` 存储键按 `patient` 隔离；升级后旧全局键不再读取（一次性新会话）。
+- **P2-D3**：Desk 默认 participant 连接本控制台会话；查看其他患者须经 chip 切换为 `role=monitor`。
 
 ---
 
