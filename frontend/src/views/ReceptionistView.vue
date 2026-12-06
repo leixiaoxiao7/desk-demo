@@ -11,7 +11,7 @@
       </div>
       <div class="session-info">
         <div class="info-box">
-          <span class="dot" :class="{ online: state.connected && !state.ended }"></span>
+          <span class="dot" :class="{ online: cur.connected && !cur.ended }"></span>
           <div class="text">
             <small>SESSION</small>
             <strong>{{ displaySessionId }}</strong>
@@ -20,7 +20,7 @@
         <div class="info-box">
           <strong>{{ formatDuration(sessionDuration) }}</strong>
         </div>
-        <button class="btn-end" :disabled="!!state.ended" @click="endCall">结束通话</button>
+        <button class="btn-end" :disabled="!current || !!cur.ended" @click="endCall">结束通话</button>
       </div>
     </header>
 
@@ -29,32 +29,43 @@
       <aside class="queue-sidebar">
         <div class="sidebar-header">
           <h2>来电队列</h2>
-          <span class="badge">{{ queueTotal }} 通</span>
+          <span class="badge">{{ liveSessions.length }} 实时</span>
         </div>
 
         <div class="queue-group">
-          <div class="group-label ringing">响铃</div>
+          <div class="group-label live">实时会话</div>
+          <p v-if="liveSessions.length === 0" class="live-empty">暂无进行中的会话</p>
           <div
-            v-for="q in ringingCalls"
-            :key="q.id"
-            :class="['queue-item', { active: isCurrentSession(q.id) }]"
+            v-for="live in liveSessions"
+            :key="live.summary.session_id"
+            :class="[
+              'queue-item',
+              { active: live.summary.session_id === selectedLiveSessionId },
+            ]"
+            @click="selectLiveSession(live.summary.session_id)"
           >
-            <div class="side-bar active"></div>
-            <div class="caller-avatar">*</div>
-            <span v-if="q.handling === 'ai'" class="status-dot active"></span>
-            <div class="call-info">
-              <strong>****{{ q.phoneLast4 }}</strong>
-              <small>{{ q.waitSec }}s · {{ q.lang }}</small>
-              <p class="intent">意向：{{ q.intent }}</p>
-              <span class="queue-pill" :class="handlingClass(q)">{{ handlingLabel(q) }}</span>
-              <button
-                v-if="q.handling === 'ai'"
-                type="button"
-                class="queue-btn"
-                @click="takeOverQueueItem(q.id)"
-              >
-                接手
-              </button>
+            <div
+              class="side-bar"
+              :class="live.summary.busy ? 'active' : ''"
+            ></div>
+            <div class="call-info live-call-info">
+              <PatientTag
+                :profile="live.handle.state.patient"
+                :summary="live.summary"
+                size="sm"
+              />
+              <div class="live-meta-row">
+                <span class="queue-pill" :class="liveStatusClass(live.summary)">
+                  {{ liveStatusLabel(live.summary) }}
+                </span>
+                <span
+                  v-if="live.summary.busy"
+                  class="phase-dot busy"
+                  title="对话进行中"
+                ></span>
+                <span v-if="live.unread > 0" class="unread-badge">{{ live.unread }}</span>
+                <small class="live-duration">{{ formatDuration(liveDurationSec(live.summary)) }}</small>
+              </div>
             </div>
           </div>
         </div>
@@ -126,7 +137,7 @@
               {{ v.label }}
             </button>
           </div>
-          <span v-if="currentView === 'call' && state.phase === 'speaking'" class="ai-status">
+          <span v-if="currentView === 'call' && cur.phase === 'speaking'" class="ai-status">
             <span class="dot online"></span> AI 正在回复
           </span>
         </div>
@@ -134,14 +145,21 @@
         <div v-show="currentView === 'call'" class="call-view">
         <div class="conversation-box">
           <div class="box-header">
-            <span class="title">实时对话</span>
-            <span class="meta">自动滚动 · Turn {{ state.currentTurn.turnNo || 0 }}</span>
+            <div class="box-header-title">
+              <PatientTag
+                v-if="current"
+                :profile="cur.patient"
+                :summary="current.summary"
+              />
+              <span class="title">实时对话</span>
+            </div>
+            <span class="meta">自动滚动 · Turn {{ cur.currentTurn.turnNo || 0 }}</span>
           </div>
-          <SessionEndedBanner />
+          <div v-if="cur.ended" class="session-ended-inline">会话已结束</div>
           <!-- 【会话数据】已接入 WebSocket -->
-          <div class="messages">
+          <div class="messages" :key="selectedLiveSessionId ?? 'none'">
             <div
-              v-for="(msg, idx) in state.conversation"
+              v-for="(msg, idx) in cur.conversation"
               :key="idx"
               :class="['message', msg.role, msg.senderType]"
             >
@@ -150,7 +168,7 @@
             </div>
 
             <!-- Audio Status -->
-            <div v-if="state.phase === 'speaking'" class="audio-playing">
+            <div v-if="cur.phase === 'speaking'" class="audio-playing">
               <div class="waveform">
                 <div v-for="i in 12" :key="i" class="bar"></div>
               </div>
@@ -161,18 +179,18 @@
         </div>
 
         <!-- 【会话数据】已接入 WebSocket -->
-        <div class="pending-action" v-if="state.pending">
+        <div class="pending-action" v-if="cur.pending">
           <h3>待确认操作</h3>
           <div class="action-card">
             <div class="side-bar warning"></div>
             <div class="card-content">
-              <p class="tag">{{ state.pending.kind }}</p>
-              <h4>{{ state.pending.title }}</h4>
-              <p class="details">{{ state.pending.lines.map(l => `${l.label}: ${l.value}`).join(' · ') }}</p>
+              <p class="tag">{{ cur.pending.kind }}</p>
+              <h4>{{ cur.pending.title }}</h4>
+              <p class="details">{{ cur.pending.lines.map(l => `${l.label}: ${l.value}`).join(' · ') }}</p>
             </div>
             <div class="card-actions">
-              <button class="btn-write" :disabled="!!state.ended" @click="confirmAction">写入档案</button>
-              <button class="btn-modify" :disabled="!!state.ended" @click="cancelPending">取消</button>
+              <button class="btn-write" :disabled="!current || !!cur.ended" @click="confirmAction">写入档案</button>
+              <button class="btn-modify" :disabled="!current || !!cur.ended" @click="cancelPending">取消</button>
             </div>
           </div>
         </div>
@@ -183,12 +201,12 @@
             <button
               class="btn-takeover"
               :class="{ active: isTakenOver }"
-              :disabled="!!state.ended"
+              :disabled="!current || !!cur.ended"
               @click="takeOver"
             >
               接管对话
             </button>
-            <button class="btn-end-danger" :disabled="!!state.ended" @click="endCall">结束通话</button>
+            <button class="btn-end-danger" :disabled="!current || !!cur.ended" @click="endCall">结束通话</button>
           </div>
         </div>
 
@@ -246,20 +264,20 @@
           <div v-show="activeTab === 'Trace'" class="trace-panel">
             <div class="panel-header">
               <h3>本轮处理链路</h3>
-              <span class="turn-badge">Turn {{ state.currentTurn.turnNo || 0 }}</span>
+              <span class="turn-badge">Turn {{ cur.currentTurn.turnNo || 0 }}</span>
             </div>
             <div class="trace-data">
               <div class="trace-row">
                 <span class="key">phase</span>
-                <span class="value">{{ state.phase }}</span>
+                <span class="value">{{ cur.phase }}</span>
               </div>
               <div class="trace-row">
                 <span class="key">lang_mode</span>
-                <span class="value">{{ state.langMode }}</span>
+                <span class="value">{{ cur.langMode }}</span>
               </div>
               <div class="trace-row">
                 <span class="key">reply_lang</span>
-                <span class="value">{{ state.replyLang || 'null' }}</span>
+                <span class="value">{{ cur.replyLang || 'null' }}</span>
               </div>
             </div>
           </div>
@@ -269,12 +287,12 @@
             <div class="panel-header">
               <h3>Memory · 本次更新</h3>
             </div>
-            <div v-for="(item, idx) in state.memory" :key="idx" class="memory-item">
+            <div v-for="(item, idx) in cur.memory" :key="idx" class="memory-item">
               <span class="dot new"></span>
               <span class="label">{{ item.kind }}</span>
               <span class="value">{{ item.text }}</span>
             </div>
-            <p v-if="state.memory.length === 0" class="empty-hint">暂无记忆数据</p>
+            <p v-if="cur.memory.length === 0" class="empty-hint">暂无记忆数据</p>
           </div>
 
           <!-- Sources Panel -->
@@ -282,12 +300,12 @@
             <div class="panel-header">
               <h3>Sources · 知识库引用</h3>
             </div>
-            <div v-for="(source, i) in state.sources" :key="i" class="source-item">
+            <div v-for="(source, i) in cur.sources" :key="i" class="source-item">
               <span class="source-label">S{{ i + 1 }}</span>
               <span class="source-text">{{ source.title || source.doc_id }}</span>
               <span class="source-score">{{ source.score?.toFixed(2) || 'N/A' }}</span>
             </div>
-            <p v-if="state.sources.length === 0" class="empty-hint">暂无引用来源</p>
+            <p v-if="cur.sources.length === 0" class="empty-hint">暂无引用来源</p>
           </div>
         </div>
 
@@ -307,57 +325,69 @@
     <div v-if="toastMessage" class="demo-toast">{{ toastMessage }}</div>
 
     <footer class="status-bar">
-      <span class="dot" :class="{ online: state.connected && !state.ended }"></span>
+      <span class="dot" :class="{ online: liveSessions.length > 0 }"></span>
       <span class="text">{{ connectionStatusText }}</span>
       <span class="text muted">后端 ws://localhost:8000</span>
       <span class="text muted">Session {{ displaySessionId }}</span>
-      <span class="text muted sync-hint">同一会话 · 患者端实时同步</span>
+      <span class="text muted sync-hint">实时监控 {{ liveSessions.length }} 个会话</span>
     </footer>
   </div>
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
-import { connectSession, state, getSessionId, sendHumanMessage, confirmAction as confirm, cancelAction, setHumanTakeover, endSession } from "../state/session";
-import audioPlayer from "../audio/player";
+import { ref, computed, reactive, onMounted, onUnmounted } from "vue";
+import {
+  createEmptySessionState,
+  sendHumanMessageTo,
+  confirmActionOn,
+  cancelActionOn,
+  setHumanTakeoverOn,
+  endSession,
+  type SessionHandle,
+} from "../state/session";
+import PatientTag from "../components/PatientTag.vue";
 import DemoBadge from "../components/DemoBadge.vue";
-import SessionEndedBanner from "../components/SessionEndedBanner.vue";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
 import PatientSearchPanel from "../components/PatientSearchPanel.vue";
 import DoctorsPanel from "../components/DoctorsPanel.vue";
 import {
+  liveSessions,
+  selectedLiveSessionId,
+  startLiveSessions,
+  stopLiveSessions,
+  markRead,
+} from "../state/liveSessions";
+import type { LiveSessionSummary } from "../protocol";
+import {
   deskStats,
   queue,
   releaseHold,
-  takeOverQueueItem,
   toastMessage,
   transferToHuman,
 } from "../demo/store";
-import type { QueueItem } from "../demo/types";
 
-const ringingCalls = computed(() => queue.filter((q) => q.status === "ringing"));
 const onHoldCalls = computed(() => queue.filter((q) => q.status === "held"));
 const queuedCalls = computed(() => queue.filter((q) => q.status === "queued"));
-const queueTotal = computed(() => queue.length);
 
-function handlingLabel(q: QueueItem): string {
-  if (q.handling === "human") return "人工处理中";
-  if (q.handling === "suggest_human") return "建议转人工";
-  return "AI 接听中";
+const emptyCur = reactive(createEmptySessionState());
+const current = computed(
+  () =>
+    liveSessions.value.find(
+      (l) => l.summary.session_id === selectedLiveSessionId.value,
+    ) ?? null,
+);
+const cur = computed(() => current.value?.handle.state ?? emptyCur);
+
+function activeHandle(): SessionHandle | null {
+  if (!current.value) return null;
+  return current.value.handle as unknown as SessionHandle;
 }
 
-function handlingClass(q: QueueItem): string {
-  if (q.handling === "human") return "human";
-  if (q.handling === "suggest_human") return "warn";
-  return "ai";
-}
-
-// 【会话数据】已接入 WebSocket
-const sessionDuration = ref(0);
-const isTakenOver = ref(false);
+const optimisticTakeover = ref(new Set<string>());
 const takeoverMessage = ref("");
 const activeTab = ref("Trace");
 const tabs = ["Trace", "Memory", "Sources"];
+const nowTick = ref(Date.now());
 let durationTimer: number | null = null;
 
 type MainView = "call" | "appointments" | "search" | "doctors";
@@ -369,19 +399,55 @@ const viewTabs: { key: MainView; label: string }[] = [
   { key: "doctors", label: "医生排班" },
 ];
 
+const isTakenOver = computed(() => {
+  const sid = selectedLiveSessionId.value;
+  if (!sid || !current.value) return false;
+  return (
+    optimisticTakeover.value.has(sid) || current.value.summary.human_takeover
+  );
+});
+
 const displaySessionId = computed(() => {
-  const sid = getSessionId();
-  return sid ? sid.substring(0, 8) : 'N/A';
+  const sid = selectedLiveSessionId.value;
+  return sid ? sid.substring(0, 8) : "N/A";
+});
+
+const sessionDuration = computed(() => {
+  const started = current.value?.summary.started_at_ms;
+  if (!started) return 0;
+  return Math.max(0, Math.floor((nowTick.value - started) / 1000));
 });
 
 const connectionStatusText = computed(() => {
-  if (state.ended) return "会话已结束";
-  return state.connected ? "已连接" : "未连接";
+  if (!current.value) return "未选择会话";
+  if (cur.value.ended) return "会话已结束";
+  return cur.value.connected ? "已连接" : "未连接";
 });
 
-function isCurrentSession(_callId: string): boolean {
-  // 演示队列 Q-001 对应当前王女士会话；与 WebSocket session id 解耦
-  return _callId === "Q-001";
+function selectLiveSession(sid: string): void {
+  selectedLiveSessionId.value = sid;
+  markRead(sid);
+}
+
+function liveDurationSec(summary: LiveSessionSummary): number {
+  return Math.max(
+    0,
+    Math.floor((nowTick.value - summary.started_at_ms) / 1000),
+  );
+}
+
+function liveStatusLabel(summary: LiveSessionSummary): string {
+  if (summary.status === "detached") return "患者离线";
+  if (summary.human_takeover) return "人工处理中";
+  if (summary.has_pending) return "待确认";
+  return "AI 接听中";
+}
+
+function liveStatusClass(summary: LiveSessionSummary): string {
+  if (summary.status === "detached") return "offline";
+  if (summary.human_takeover) return "human";
+  if (summary.has_pending) return "warn";
+  return "ai";
 }
 
 function formatDuration(seconds: number): string {
@@ -390,73 +456,51 @@ function formatDuration(seconds: number): string {
   return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
 }
 
-function getMessageLabel(msg: any): string {
+function getMessageLabel(msg: {
+  role: string;
+  senderType?: string;
+}): string {
   if (msg.role === "user") return "VOICE";
   if (msg.senderType === "human") return "Human Service";
   return "Agent";
 }
 
-function takeOver() {
-  isTakenOver.value = true;
-  setHumanTakeover(true);  // Notify backend
-  console.log("[ReceptionistView] Taking over conversation");
+function takeOver(): void {
+  const h = activeHandle();
+  if (!h || !selectedLiveSessionId.value) return;
+  optimisticTakeover.value.add(selectedLiveSessionId.value);
+  setHumanTakeoverOn(h, true);
 }
 
-function sendTakeoverMessage() {
-  if (!takeoverMessage.value.trim()) return;
-
-  // Send as human message - backend bypasses AI, emits assistant_sentence
-  // with sender_type="human" (rendered on the agent/left side) and TTS audio.
-  // No optimistic push: the server echo is the single source of truth.
-  sendHumanMessage(takeoverMessage.value);
+function sendTakeoverMessage(): void {
+  const h = activeHandle();
+  if (!takeoverMessage.value.trim() || !h) return;
+  sendHumanMessageTo(h, takeoverMessage.value);
   takeoverMessage.value = "";
 }
 
-function endCall() {
+function endCall(): void {
   if (window.confirm("确定结束此通话？")) {
     endSession("staff");
   }
 }
 
-function confirmAction() {
-  if (!state.pending) return;
-  confirm();
+function confirmAction(): void {
+  const h = activeHandle();
+  if (!h || !cur.value.pending) return;
+  confirmActionOn(h);
 }
 
-function cancelPending() {
-  cancelAction();
+function cancelPending(): void {
+  const h = activeHandle();
+  if (!h) return;
+  cancelActionOn(h);
 }
 
-watch(
-  () => state.ended,
-  (ended) => {
-    if (ended) {
-      audioPlayer.stop();
-      isTakenOver.value = false;
-    }
-  },
-);
-
-watch(
-  () => state.helloAck.sessionId,
-  () => {
-    sessionDuration.value = 0;
-    isTakenOver.value = false;
-    takeoverMessage.value = "";
-  },
-);
-
-onMounted(async () => {
-  connectSession();
-
-  // Initialize audio player (for monitoring audio status)
-  await audioPlayer.initialize();
-
-  console.log(`[ReceptionistView] Monitoring session: ${getSessionId()}`);
-
-  // Update session duration
+onMounted(() => {
+  startLiveSessions();
   durationTimer = window.setInterval(() => {
-    sessionDuration.value++;
+    nowTick.value = Date.now();
   }, 1000);
 });
 
@@ -464,8 +508,7 @@ onUnmounted(() => {
   if (durationTimer !== null) {
     clearInterval(durationTimer);
   }
-  // Release audio resources
-  audioPlayer.release();
+  stopLiveSessions();
 });
 </script>
 
@@ -624,8 +667,74 @@ onUnmounted(() => {
   text-transform: uppercase;
 }
 
+.group-label.live {
+  color: #a7f3d0;
+}
+
 .group-label.ringing {
   color: #ffd4d4;
+}
+
+.live-empty {
+  font-size: 0.75rem;
+  opacity: 0.85;
+  margin: 0 0 0.75rem;
+}
+
+.live-call-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.live-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.35rem;
+  margin-top: 0.35rem;
+}
+
+.live-duration {
+  margin-left: auto;
+  opacity: 0.85;
+}
+
+.unread-badge {
+  min-width: 1.125rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: #ef4444;
+  color: #fff;
+  font-size: 0.625rem;
+  font-weight: 700;
+  text-align: center;
+}
+
+.phase-dot.busy {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35);
+}
+
+.queue-pill.offline {
+  background: #e2e8f0;
+  color: #64748b;
+}
+
+.box-header-title {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.session-ended-inline {
+  padding: 0.5rem 1rem;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 0.8125rem;
+  font-weight: 600;
 }
 
 .group-label.held {

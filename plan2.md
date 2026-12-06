@@ -14,7 +14,7 @@
 | Phase 1 | 后端：统一 profile 构建器 + 患者编号下发 | A | ✅ 已完成 |
 | Phase 2 | 后端：监看 socket、患者隔离、实时会话列表 | A | ✅ 已完成 |
 | Phase 3 | 前端核心：`protocol.ts` / `ws/client.ts` / `state/session.ts` / `state/liveSessions.ts` | C | ✅ 已完成 |
-| Phase 4 | 视图：`PatientTag.vue` / `ReceptionistView` / `DeskView` | C | ⬜ 待开始 |
+| Phase 4 | 视图：`PatientTag.vue` / `ReceptionistView` / `DeskView` | C | ✅ 已完成 |
 | Phase 5 | 四标签页手工验收 | 你 | ⬜ 待开始 |
 
 **执行约定**：按阶段顺序执行，每阶段跑完验收命令再进入下一阶段；git 只读；不新增任何依赖；同一阶段验收连续失败两次即停止并汇报。
