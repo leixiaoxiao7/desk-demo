@@ -76,11 +76,11 @@
           <span class="title">当前对话</span>
           <div class="header-right">
             <button
-              class="new-session-btn end"
+              class="new-session-btn"
               type="button"
               :disabled="!state.connected || !!state.ended"
-              @click="onEndSession"
-            >结束会话</button>
+              @click="onNewSession"
+            >新会话</button>
             <span class="status"><span class="dot online"></span> AI 在线</span>
           </div>
         </div>
@@ -101,6 +101,15 @@
             </div>
             <span class="text">正在播放</span>
           </div>
+        </div>
+
+        <div class="session-actions">
+          <button
+            class="new-session-btn end"
+            type="button"
+            :disabled="!state.connected || !!state.ended"
+            @click="onEndSession"
+          >结束会话</button>
         </div>
 
         <!-- Text Input -->
@@ -476,15 +485,30 @@ function refreshPatientData() {
 
 const expandedCall = ref<number | null>(null);
 
-function onEndSession() {
-  if (!window.confirm("结束本次会话？对话将存档到「消息」，并为您开启新会话。")) {
-    return;
-  }
+function stopActiveAudio() {
   if (isRecording.value || isStarting.value) {
     audioCapture.cancelRecording();
     isRecording.value = false;
   }
   audioPlayer.stop();
+}
+
+// 新会话 rides the same end_session flow: the current call is formally
+// ended (so 前台/语音通话 follow), archived, and a fresh session starts.
+function onNewSession() {
+  if (!window.confirm("开启新会话？当前对话将存档到「消息」，并自动结束。")) {
+    return;
+  }
+  stopActiveAudio();
+  expandedCall.value = null;
+  endSession("patient");
+}
+
+function onEndSession() {
+  if (!window.confirm("结束本次会话？对话将存档到「消息」，并为您开启新会话。")) {
+    return;
+  }
+  stopActiveAudio();
   endSession("patient");
 }
 
@@ -898,6 +922,12 @@ onUnmounted(() => {
 .new-session-btn.end:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.session-actions {
+  display: flex;
+  justify-content: flex-start;
+  padding: 0 0 0.75rem;
 }
 
 .icon-wrap {
