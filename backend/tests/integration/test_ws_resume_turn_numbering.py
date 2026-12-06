@@ -181,3 +181,16 @@ async def test_human_takeover_reply_after_resume_is_persisted(seeded_patient):
         assert any(text == "你好这里是医院后台" for _t, _s, text in stored), (
             f"human reply was not persisted: stored rows are {stored}"
         )
+
+        # The snapshot used to hardcode sender_type "ai", so a restored
+        # reception reply came back labelled as the AI agent.
+        _simulate_restart(session_id)
+        with client.websocket_connect(f"/ws?patient={PATIENT_ID}&sid={session_id}") as again:
+            again.send_json(_hello(session_id=session_id))
+            recv_json(again)
+            snapshot, _ = recv_until(again, "conversation_snapshot")
+
+        reply = next(
+            m for m in snapshot["payload"]["messages"] if m["text"] == "你好这里是医院后台"
+        )
+        assert reply["senderType"] == "human"

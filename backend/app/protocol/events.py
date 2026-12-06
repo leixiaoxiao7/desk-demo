@@ -271,6 +271,7 @@ class ConversationMessage(BaseModel):
     turnNo: int
     index: int  # seq
     sourceLabels: list[str] | None = None
+    senderType: str = "ai"  # "ai", or "human" for a receptionist takeover reply
 
 
 class ConversationSnapshotPayload(BaseModel):

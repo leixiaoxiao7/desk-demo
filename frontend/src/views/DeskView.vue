@@ -94,6 +94,7 @@ import {
   focusSession,
   focusOwnSession,
   focusedForeignSessionId,
+  getWSClient,
 } from "../state/session";
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
@@ -202,7 +203,10 @@ watch(
 );
 
 onMounted(async () => {
-  connectSession();
+  // The tab has one participant socket. Reconnecting it anonymously would
+  // detach a patient already on a call here, and staff replies to that
+  // patient would then have no socket to play their TTS on.
+  connectSession("auto", getWSClient().getPatientId());
   startLiveSessions();
   lastTraceCount = state.traces.length;
   if (state.helloAck.sessionId) {

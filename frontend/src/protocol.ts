@@ -316,6 +316,7 @@ export interface ConversationMessage {
   turnNo: number;
   index: number;
   sourceLabels?: string[];
+  senderType?: "ai" | "human";
 }
 
 export interface ConversationSnapshotPayload {

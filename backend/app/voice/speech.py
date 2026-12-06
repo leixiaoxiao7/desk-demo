@@ -385,6 +385,7 @@ class SpeechOutput:
                 display_text,
                 lang,
                 labels,
+                sender_type,
             ))
 
     async def _emit_audio_frame(self, index: int, audio: bytes) -> None:

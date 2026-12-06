@@ -276,8 +276,8 @@ class TurnPipeline:
                 )
 
                 # Create write callback for assistant messages
-                async def write_assistant_msg(seq, text, lang, labels):
-                    await self._write_assistant_message(turn, seq, text, lang, labels)
+                async def write_assistant_msg(seq, text, lang, labels, sender_type="ai"):
+                    await self._write_assistant_message(turn, seq, text, lang, labels, sender_type)
 
                 speech = SpeechOutput(turn, speech_deps, fallback_lang, write_assistant_msg, self.session.human_takeover)
                 turn.speech = speech
@@ -631,7 +631,13 @@ class TurnPipeline:
             logger.error(f"Failed to write user message: {e}", exc_info=True)
 
     async def _write_assistant_message(
-        self, turn: TurnContext, seq: int, text: str, lang: str, source_labels: list[str]
+        self,
+        turn: TurnContext,
+        seq: int,
+        text: str,
+        lang: str,
+        source_labels: list[str],
+        sender_type: str = "ai",
     ):
         """Write assistant message to database (background)."""
         try:
@@ -644,6 +650,7 @@ class TurnPipeline:
                 lang=lang,
                 source_labels=source_labels,
                 created_at=clock.now().isoformat(),
+                sender_type=sender_type,
             )
         except Exception as e:
             logger.error(f"Failed to write assistant message: {e}", exc_info=True)
@@ -718,8 +725,8 @@ class TurnPipeline:
         )
 
         # Create SpeechOutput with human_takeover=True
-        async def write_msg(seq, msg_text, lang, labels):
-            await self._write_assistant_message(turn, seq, msg_text, lang, labels)
+        async def write_msg(seq, msg_text, lang, labels, sender_type="human"):
+            await self._write_assistant_message(turn, seq, msg_text, lang, labels, sender_type)
 
         speech = SpeechOutput(turn, speech_deps, reply_lang, write_msg, human_takeover=True)
 

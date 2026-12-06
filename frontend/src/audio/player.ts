@@ -3,9 +3,17 @@
  * Maintains ordered playback queue per turn, handles barge-in interruption.
  */
 
+import { ref } from "vue";
 import { getWSClient, sendPlaybackDone, bargeIn, state } from "../state/session";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
 import audioCapture from "./capture";
+
+/**
+ * True while TTS audio is waiting on a suspended AudioContext. The browser
+ * only lifts that suspension for a gesture in this tab, so the UI has to say
+ * so — otherwise the screen shows "正在播放" and the speakers stay silent.
+ */
+export const audioBlocked = ref(false);
 
 interface QueuedAudio {
   turnNo: number;
@@ -63,6 +71,8 @@ class AudioPlayer {
         console.log("[Player] AudioContext resumed, state:", this.audioContext?.state);
         if (this.audioContext?.state === "running") {
           this.removeResumeListener();
+          audioBlocked.value = false;
+          if (!this.isPlaying) this.playNext();
         }
       });
     };
@@ -159,6 +169,20 @@ class AudioPlayer {
     }
 
     const [key, audio] = entries[0];
+
+    // A source started on a suspended context never fires `onended`, which
+    // strands every later chunk behind it. Keep this one queued and wait for
+    // the gesture that resumes the context.
+    if (this.audioContext.state !== "running") {
+      console.warn("[Player] AudioContext not running:", this.audioContext.state);
+      this.isPlaying = false;
+      audioBlocked.value = true;
+      this.armResumeListener();
+      void this.audioContext.resume();
+      return;
+    }
+
+    audioBlocked.value = false;
     this.queue.delete(key);
 
     // Record first audio time (once per turn)
@@ -169,15 +193,6 @@ class AudioPlayer {
 
       // Notify VAD: playback started
       audioCapture.setPlaybackState(true);
-    }
-
-    // Belt and braces: if the context is suspended (no gesture yet, or
-    // Chrome re-suspended a long-lived tab), nudge it and re-arm the
-    // gesture listener — without this the tab stays silent forever.
-    if (this.audioContext.state !== "running") {
-      console.warn("[Player] AudioContext not running:", this.audioContext.state);
-      this.audioContext.resume();
-      this.armResumeListener();
     }
 
     // Create and play audio source
@@ -197,8 +212,19 @@ class AudioPlayer {
     console.log(`[Player] Playing turn:${audio.turnNo} idx:${audio.index}`);
   }
 
+  /** Resume playback from a user gesture (the audio-blocked banner). */
+  async resumePlayback(): Promise<void> {
+    if (!this.audioContext) await this.initialize();
+    await this.audioContext?.resume();
+    if (this.audioContext?.state !== "running") return;
+
+    audioBlocked.value = false;
+    if (!this.isPlaying) this.playNext();
+  }
+
   stop(): void {
     console.log("[Player] Stop (barge-in)");
+    audioBlocked.value = false;
 
     // Notify VAD: playback stopped
     audioCapture.setPlaybackState(false);

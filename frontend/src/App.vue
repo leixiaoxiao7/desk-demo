@@ -12,6 +12,15 @@
 
     <p v-if="loadError" class="screen-error">这个页面渲染失败：{{ loadError }}</p>
 
+    <button
+      v-if="audioBlocked"
+      type="button"
+      class="audio-blocked"
+      @click="unlockAudio"
+    >
+      浏览器拦截了语音播放，点此开启声音
+    </button>
+
     <div class="screen-body">
       <component :is="currentView" :key="currentHash" />
     </div>
@@ -20,7 +29,7 @@
 
 <script setup lang="ts">
 import { onErrorCaptured, onMounted, onUnmounted, ref, shallowRef, type Component } from "vue";
-import audioPlayer from "./audio/player";
+import audioPlayer, { audioBlocked } from "./audio/player";
 import AdminView from "./views/AdminView.vue";
 import DoctorView from "./views/DoctorView.vue";
 import ReceptionistView from "./views/ReceptionistView.vue";
@@ -88,6 +97,10 @@ function updateView() {
 }
 
 updateView();
+
+function unlockAudio() {
+  void audioPlayer.resumePlayback();
+}
 
 onErrorCaptured((err) => {
   loadError.value = err instanceof Error ? err.message : String(err);
@@ -168,5 +181,18 @@ onUnmounted(() => {
   padding: 10px 14px;
   background: var(--err-soft);
   color: #991b1b;
+}
+
+.audio-blocked {
+  flex: none;
+  border: none;
+  border-bottom: 1px solid #fcd34d;
+  padding: 10px 14px;
+  background: #fef3c7;
+  color: #92400e;
+  font-size: 13px;
+  font-weight: 600;
+  text-align: left;
+  cursor: pointer;
 }
 </style>

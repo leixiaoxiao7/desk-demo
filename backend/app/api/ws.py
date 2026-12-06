@@ -237,6 +237,7 @@ async def _send_resume_views(
                     "turnNo": msg["turn_no"],
                     "index": msg["seq"],
                     "sourceLabels": msg.get("source_labels"),
+                    "senderType": msg.get("sender_type") or "ai",
                 }
                 for msg in messages
             ],

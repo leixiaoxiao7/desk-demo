@@ -140,6 +140,7 @@ class Repository:
               text TEXT NOT NULL,
               lang TEXT,
               source_labels TEXT,
+              sender_type TEXT NOT NULL DEFAULT 'ai',
               created_at TEXT NOT NULL,
               UNIQUE (session_id, turn_no, seq)
             );
@@ -166,6 +167,11 @@ class Repository:
 
         try:
             await self.execute("ALTER TABLE family_members ADD COLUMN needs_name_review INTEGER DEFAULT 0")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
+        try:
+            await self.execute("ALTER TABLE messages ADD COLUMN sender_type TEXT NOT NULL DEFAULT 'ai'")
         except sqlite3.OperationalError:
             pass  # Column already exists
 

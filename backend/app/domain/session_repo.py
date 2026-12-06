@@ -215,6 +215,7 @@ class SessionRepo:
         lang: str | None,
         source_labels: list[str] | None,
         created_at: str,
+        sender_type: str = "ai",
     ) -> None:
         """Write a conversation message.
 
@@ -227,16 +228,17 @@ class SessionRepo:
             lang: Language code (yue/en/zh)
             source_labels: List of source labels (e.g., ['M1', 'KB2'])
             created_at: ISO8601 timestamp
+            sender_type: 'ai' or 'human' (a receptionist reply during takeover)
         """
         try:
             message_id = f"{session_id}_{turn_no}_{seq}"
             source_labels_json = json.dumps(source_labels or [], ensure_ascii=False)
             await self.repo.execute(
                 """
-                INSERT INTO messages (message_id, session_id, turn_no, seq, role, text, lang, source_labels, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO messages (message_id, session_id, turn_no, seq, role, text, lang, source_labels, sender_type, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (message_id, session_id, turn_no, seq, role, text, lang, source_labels_json, created_at),
+                (message_id, session_id, turn_no, seq, role, text, lang, source_labels_json, sender_type, created_at),
             )
         except Exception as e:
             logger.error(
@@ -296,7 +298,7 @@ class SessionRepo:
             # Load messages
             messages = await self.repo.execute(
                 """
-                SELECT message_id, turn_no, seq, role, text, lang, source_labels, created_at
+                SELECT message_id, turn_no, seq, role, text, lang, source_labels, sender_type, created_at
                 FROM messages
                 WHERE session_id = ?
                 ORDER BY turn_no, seq
