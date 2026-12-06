@@ -33,6 +33,17 @@ router = APIRouter()
 _registry = SessionRegistry(resume_timeout_s=settings.session_resume_s)
 
 
+def get_registry() -> SessionRegistry:
+    """Get the global session registry.
+
+    Used by staff API to push updates to active sessions.
+
+    Returns:
+        SessionRegistry instance
+    """
+    return _registry
+
+
 class RateLimiter:
     """Simple rate limiter for non-audio messages."""
 
@@ -189,14 +200,14 @@ async def websocket_endpoint(
                 if requested_session_id:
                     existing = _registry.get_detached(requested_session_id)
                     if existing:
-                        # Resume session
+                        # Resume from memory (session was detached recently)
                         session = existing
                         _registry.register(requested_session_id, session)
 
                         # Add this WebSocket to the session's outbox
                         session.outbox.add_websocket(websocket)
 
-                        logger.info(f"Session {requested_session_id} resumed")
+                        logger.info(f"Session {requested_session_id} resumed from memory")
 
                         # Send hello_ack with restored=true
                         await outbox.send_json({
@@ -248,6 +259,203 @@ async def websocket_endpoint(
                         # NO greeting on resume
                         continue
 
+                    # Try to restore from database
+                    from app import clock
+                    from app.deps import get_deps
+
+                    deps = get_deps()
+                    snapshot = await deps.session_repo.load_session(requested_session_id)
+
+                    if snapshot:
+                        # Rebuild SessionRuntime from snapshot
+                        logger.info(f"Session {requested_session_id} restored from database")
+
+                        # Create session state
+                        state = SessionState(
+                            session_id=snapshot.session_id,
+                            lang_mode=snapshot.lang_mode,
+                            last_user_lang=snapshot.last_user_lang,
+                        )
+
+                        # Restore patient if present
+                        if snapshot.patient_id:
+                            try:
+                                state.patient_id = snapshot.patient_id
+                                state.patient = await deps.profile_store.get_context(snapshot.patient_id)
+                            except Exception as e:
+                                logger.warning(f"Failed to restore patient context: {e}")
+
+                        # Restore pending action (check expiry)
+                        if snapshot.pending:
+                            from datetime import datetime, timezone
+                            from dateutil import parser
+                            expires_at = parser.isoparse(snapshot.pending["expires_at"])
+                            now = clock.now()
+                            if now < expires_at:
+                                # Reconstruct ActionView
+                                from app.protocol.views import ActionView, ActionLine
+                                # Note: We don't have the full view stored, so just set pending to None
+                                # In production, would need to reconstruct or store view in DB
+                                state.pending = None
+                            else:
+                                state.pending = None
+                        else:
+                            state.pending = None
+
+                        # Create SessionRuntime
+                        from app.runtime.history import History, HistoryTurn
+                        history = History()
+
+                        # Restore recent conversation to history (group by turn_no)
+                        turns_dict = {}
+                        for msg in snapshot.messages[-20:]:
+                            turn_no = msg["turn_no"]
+                            if turn_no not in turns_dict:
+                                turns_dict[turn_no] = {"user": None, "assistant": []}
+
+                            if msg["role"] == "user":
+                                turns_dict[turn_no]["user"] = msg
+                            else:
+                                turns_dict[turn_no]["assistant"].append(msg)
+
+                        # Build HistoryTurn objects
+                        for turn_no in sorted(turns_dict.keys()):
+                            turn_data = turns_dict[turn_no]
+                            if turn_data["user"]:
+                                user_msg = turn_data["user"]
+                                assistant_text = " ".join(m["text"] for m in turn_data["assistant"])
+                                reply_lang = turn_data["assistant"][0].get("lang", "en") if turn_data["assistant"] else "en"
+
+                                history._turns.append(HistoryTurn(
+                                    user_text=user_msg["text"],
+                                    user_lang=user_msg.get("lang", "en"),
+                                    assistant_text=assistant_text,
+                                    reply_lang=reply_lang,
+                                    interrupted=False,
+                                ))
+
+                        session = SessionRuntime(state, outbox, deps, history)
+                        _registry.register(requested_session_id, session)
+
+                        # Send hello_ack
+                        await outbox.send_json({
+                            "type": "hello_ack",
+                            "id": envelope.id,
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "session_id": requested_session_id,
+                                "restored": True,
+                                "server_version": "0.1.0",
+                                "providers": {
+                                    "asr": deps.asr.provider_name if hasattr(deps.asr, "provider_name") else "mock",
+                                    "llm": deps.llm.provider_name if hasattr(deps.llm, "provider_name") else "mock",
+                                    "tts": deps.tts.provider_name if hasattr(deps.tts, "provider_name") else "mock",
+                                    "memory": deps.soft_memory.backend_name if hasattr(deps.soft_memory, "backend_name") else "mock",
+                                },
+                                "langgraph": settings.use_langgraph,
+                                "capabilities": {
+                                    "barge_in_vad": settings.enable_barge_in_vad,
+                                },
+                            },
+                        })
+
+                        # Send state
+                        patient_view = None
+                        if state.patient:
+                            patient_view = {
+                                "preferred_call": state.patient.preferred_call,
+                                "name": state.patient.name_zh,
+                                "name_en": state.patient.name_en,
+                                "family": [
+                                    {
+                                        "relation": m.relation,
+                                        "name": m.name_zh or m.name_en or "",
+                                    }
+                                    for m in state.patient.family
+                                ],
+                                "consent_memory": state.patient.consent_memory,
+                                "lang_pref": state.patient.lang_pref,
+                            }
+
+                        await outbox.send_json({
+                            "type": "state",
+                            "id": f"state_{time.time_ns()}",
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "phase": "idle",
+                                "lang_mode": state.lang_mode,
+                                "reply_lang": state.last_user_lang,
+                                "patient": patient_view,
+                                "pending": state.pending,
+                            },
+                        })
+
+                        # Send patient_identified if patient exists
+                        if state.patient and patient_view:
+                            await outbox.send_json({
+                                "type": "patient_identified",
+                                "id": f"patient_{time.time_ns()}",
+                                "ts": int(time.time() * 1000),
+                                "turn_no": None,
+                                "payload": {
+                                    "profile": patient_view,
+                                },
+                            })
+
+                        # Send memory_updated
+                        memory_items = []
+                        if state.patient:
+                            try:
+                                memories = await deps.soft_memory.search(state.patient_id, "", top_k=10)
+                                # Build memory views
+                                for idx, (mem_id, text, score) in enumerate(memories):
+                                    memory_items.append({
+                                        "item_id": mem_id,
+                                        "kind": "soft",
+                                        "text": text,
+                                        "created_at": None,
+                                    })
+                            except Exception:
+                                pass
+
+                        await outbox.send_json({
+                            "type": "memory_updated",
+                            "id": f"mem_{time.time_ns()}",
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "items": memory_items,
+                                "profile": patient_view if state.patient else None,
+                            },
+                        })
+
+                        # Send conversation_snapshot
+                        messages = []
+                        for msg in snapshot.messages:
+                            messages.append({
+                                "role": msg["role"],
+                                "text": msg["text"],
+                                "lang": msg.get("lang"),
+                                "turnNo": msg["turn_no"],
+                                "index": msg["seq"],
+                                "sourceLabels": msg.get("source_labels"),
+                            })
+
+                        await outbox.send_json({
+                            "type": "conversation_snapshot",
+                            "id": f"conv_{time.time_ns()}",
+                            "ts": int(time.time() * 1000),
+                            "turn_no": None,
+                            "payload": {
+                                "messages": messages,
+                            },
+                        })
+
+                        # NO greeting on resume
+                        continue
+
                 # New session
                 session_id = generate_session_id()
                 state = SessionState(session_id=session_id, lang_mode=payload.lang_mode)
@@ -255,6 +463,15 @@ async def websocket_endpoint(
                 _registry.register(session_id, session)
 
                 logger.info(f"New session {session_id} created")
+
+                # Create session in database
+                from app import clock
+                from app.deps import get_deps
+
+                deps = get_deps()
+                asyncio.create_task(deps.session_repo.create_session(
+                    session_id, payload.lang_mode, clock.now().isoformat()
+                ))
 
                 # Send hello_ack with restored=false
                 await outbox.send_json({

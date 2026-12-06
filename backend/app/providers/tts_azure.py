@@ -5,12 +5,15 @@ REST reference requires a User-Agent header, so every call sends one.
 """
 from __future__ import annotations
 
+import asyncio
 from xml.sax.saxutils import escape
 
 import httpx
 
 from app.protocol.errors import ErrorCode, ProviderError
 from app.protocol.events import Lang
+
+from .asr_azure import KEEPALIVE_EXPIRY_S
 
 # Hong Kong English. Change to "en-US" if the Speech resource rejects en-HK.
 EN_LOCALE = "en-HK"
@@ -48,6 +51,8 @@ class AzureTTS:
         self.timeout_s = timeout_s
         self._api_key = api_key
         self._client = client
+        self._owned_client: httpx.AsyncClient | None = None
+        self._owned_loop: asyncio.AbstractEventLoop | None = None
         self._voices: dict[str, str] = {
             "yue": voice_yue,
             "en": voice_en,
@@ -103,20 +108,25 @@ class AzureTTS:
             "User-Agent": USER_AGENT,
         }
         body = ssml.encode("utf-8")
+        return await self._http().post(
+            url,
+            headers=headers,
+            content=body,
+            timeout=self.timeout_s,
+        )
+
+    def _http(self) -> httpx.AsyncClient:
+        """Injected client, else one pooled client per event loop."""
         if self._client is not None:
-            return await self._client.post(
-                url,
-                headers=headers,
-                content=body,
+            return self._client
+        loop = asyncio.get_running_loop()
+        if self._owned_client is None or self._owned_loop is not loop:
+            self._owned_client = httpx.AsyncClient(
                 timeout=self.timeout_s,
+                limits=httpx.Limits(keepalive_expiry=KEEPALIVE_EXPIRY_S),
             )
-        async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-            return await client.post(
-                url,
-                headers=headers,
-                content=body,
-                timeout=self.timeout_s,
-            )
+            self._owned_loop = loop
+        return self._owned_client
 
 
 def _ssml(text: str, locale: str, voice: str) -> str:

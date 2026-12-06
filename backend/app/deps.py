@@ -34,6 +34,7 @@ class Deps:
     knowledge_index: "Any"
     guard: "Any"
     repo: "Any"
+    session_repo: "Any"
 
     # Data
     clinic_data: dict
@@ -93,6 +94,7 @@ def get_deps() -> Deps:
         from app.memory.soft import get_soft_memory
         from app.domain.actions import ActionService
         from app.domain.repo import Repository
+        from app.domain.session_repo import SessionRepo
         from app.agent.router import Router
         from app.agent.skills import SkillRegistry
         from app.agent.tools import ToolRegistry
@@ -120,7 +122,10 @@ def get_deps() -> Deps:
             from app.memory.mock_memory import MockSoftMemory
             soft_memory = MockSoftMemory()
 
-        action_service = ActionService(repo, clinic_data)
+        # Create session repo (early, so ActionService can use it)
+        session_repo = SessionRepo(repo)
+
+        action_service = ActionService(repo, clinic_data, session_repo)
 
         # Load skills
         skills_dir = Path(__file__).parent.parent / "skills"
@@ -168,6 +173,7 @@ def get_deps() -> Deps:
             knowledge_index=knowledge_index,
             guard=guard,
             repo=repo,
+            session_repo=session_repo,
             clinic_data=clinic_data,
             settings=settings,
         )

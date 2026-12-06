@@ -142,3 +142,25 @@ class TestDecideLangs:
         # With prev_reply (overrides pref)
         user, reply, conflict = decide_langs("auto", None, "123", "en", "zh")
         assert user == "en"
+
+    def test_english_speech_labelled_cantonese_replies_in_english(self):
+        """zh-HK recognizer won on English speech: Latin-only transcript is English."""
+        user, reply, conflict = decide_langs(
+            "auto", "yue", "Hello。Can you hear me?", "yue", None
+        )
+        assert user == "en"
+        assert reply == "en"
+        assert conflict is True
+
+    def test_english_speech_labelled_mandarin_replies_in_english(self):
+        user, reply, _ = decide_langs("auto", "zh", "I want to book a doctor", None, None)
+        assert (user, reply) == ("en", "en")
+
+    def test_code_switched_cantonese_stays_cantonese(self):
+        """Any CJK in the transcript keeps the recognizer's Chinese label."""
+        user, reply, _ = decide_langs("auto", "yue", "我想 book a body check", None, None)
+        assert (user, reply) == ("yue", "yue")
+
+    def test_short_english_still_keeps_previous_reply(self):
+        user, reply, _ = decide_langs("auto", "yue", "Hello", "yue", None)
+        assert (user, reply) == ("en", "yue")

@@ -77,6 +77,10 @@ def detect_lang(text: str) -> Lang | None:
     return "yue"
 
 
+def _has_cjk(text: str) -> bool:
+    return any("一" <= c <= "鿿" for c in text)
+
+
 def is_short(text: str) -> bool:
     """Check if text is too short for reliable language detection.
 
@@ -130,10 +134,15 @@ def decide_langs(
 
     # The recognizer heard the audio. Plain Mandarin has no Cantonese
     # particles, so the character heuristic must not override it.
+    # Exception: the zh-HK/zh-CN recognizers transcribe English speech as
+    # Latin text, so a transcript with no CJK at all is English.
     if asr_reported is not None:
+        spoken = asr_reported
+        if asr_reported != "en" and heuristic == "en" and not _has_cjk(text):
+            spoken = "en"
         if is_short(text) and prev_reply:
-            return asr_reported, prev_reply, conflict
-        return asr_reported, asr_reported, conflict
+            return spoken, prev_reply, conflict
+        return spoken, spoken, conflict
 
     user = heuristic or prev_reply or lang_pref or "yue"
 

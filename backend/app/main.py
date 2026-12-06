@@ -7,7 +7,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.api import http, ws
+from app.api import http, ws, staff
 from app.config import settings
 
 
@@ -15,6 +15,12 @@ from app.config import settings
 async def lifespan(app: FastAPI):
     """Application lifespan manager."""
     # Startup
+    from app.deps import get_deps
+
+    # Initialize database schema
+    deps = get_deps()
+    await deps.repo.initialize()
+
     if settings.enable_filler:
         await presynthesize_templates()
     yield
@@ -124,6 +130,9 @@ app.include_router(ws.router)
 
 # Mount HTTP API routes
 app.include_router(http.router)
+
+# Mount staff API routes
+app.include_router(staff.router)
 
 # Mount smoke test page
 @app.get("/smoke")

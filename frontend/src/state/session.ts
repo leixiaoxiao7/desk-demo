@@ -264,6 +264,18 @@ function dispatchServerEvent(envelope: Envelope): void {
       state.currentTurn.toolCalls = [];
       break;
 
+    case "conversation_snapshot":
+      // Restore conversation history (on session resume)
+      state.conversation = payload.messages.map((msg: any) => ({
+        role: msg.role,
+        text: msg.text,
+        lang: msg.lang,
+        turnNo: msg.turnNo,
+        index: msg.index,
+        sourceLabels: msg.sourceLabels,
+      }));
+      break;
+
     case "error":
       state.lastError = {
         code: payload.code,

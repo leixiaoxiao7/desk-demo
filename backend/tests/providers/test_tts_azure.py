@@ -109,6 +109,35 @@ async def test_timeout_argument_is_eight_seconds():
 
 
 @pytest.mark.asyncio
+async def test_without_injected_client_one_pooled_client_is_reused(monkeypatch):
+    from app.providers.asr_azure import KEEPALIVE_EXPIRY_S
+
+    handler, seen = _capture()
+    created: list[dict] = []
+    real_client = httpx.AsyncClient
+
+    def fake_client(**kwargs):
+        created.append(kwargs)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(httpx, "AsyncClient", fake_client)
+    tts = AzureTTS(
+        api_key="test-key",
+        region="eastasia",
+        voice_yue="zh-HK-HiuMaanNeural",
+        voice_en="en-HK-YanNeural",
+        voice_zh="zh-CN-XiaoxiaoNeural",
+    )
+    assert await tts.synthesize("第一句。", "yue", "") == MP3
+    assert await tts.synthesize("第二句。", "yue", "") == MP3
+    await tts._owned_client.aclose()
+
+    assert len(seen) == 2
+    assert len(created) == 1
+    assert created[0]["limits"].keepalive_expiry == KEEPALIVE_EXPIRY_S
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("status", [401, 403])
 async def test_auth_errors_are_not_retryable(status):
     handler, _seen = _capture(b"no", status=status)

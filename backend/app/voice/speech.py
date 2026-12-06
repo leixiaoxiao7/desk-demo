@@ -54,19 +54,21 @@ class SpeechOutput:
     One TTS failure emits error TTS_FAILED for that sentence only, shows the text, and continues.
     """
 
-    def __init__(self, turn: Turn, deps: Dependencies, reply_lang: Lang):
+    def __init__(self, turn: Turn, deps: Dependencies, reply_lang: Lang, write_message_fn=None):
         """Initialize SpeechOutput with fallback reply_lang.
 
         Args:
             turn: Turn context
             deps: Dependencies (TTS provider, settings, clinic, outbox)
             reply_lang: Fallback language (updated via set_reply_lang after decide_langs)
+            write_message_fn: Optional async callback to write messages to DB
         """
         self.turn = turn
         self.deps = deps
         self.reply_lang = reply_lang
         self.voice = self._get_voice(reply_lang)
         self.lexicon: Lexicon | None = None
+        self._write_message_fn = write_message_fn
 
         self.splitter = SentenceSplitter()
         self.gates: SentenceGates | None = None  # Initialized when issued_citations known
@@ -349,6 +351,15 @@ class SpeechOutput:
             },
             turn_no=self.turn.turn_no,
         )
+
+        # Write to database if callback provided
+        if self._write_message_fn:
+            asyncio.create_task(self._write_message_fn(
+                index + 1,  # seq starts at 1 for assistant (0 is user)
+                display_text,
+                lang,
+                labels,
+            ))
 
     async def _emit_audio_frame(self, index: int, audio: bytes) -> None:
         """Emit binary audio frame.

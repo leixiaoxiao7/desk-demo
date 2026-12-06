@@ -20,7 +20,7 @@ from app.observability.trace import Span, Trace
 from app.protocol.errors import DomainError, ProviderError
 from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
-from app.voice.language import decide_langs, is_short
+from app.voice.language import decide_langs, detect_lang, is_short
 from app.voice.normalize import normalize_transcript
 from app.voice.speech import SpeechOutput
 
@@ -263,7 +263,12 @@ class TurnPipeline:
                     self.deps,
                     _SpeechOutbox(self.emit, self._send_bytes, self._build_state),
                 )
-                speech = SpeechOutput(turn, speech_deps, fallback_lang)
+
+                # Create write callback for assistant messages
+                async def write_assistant_msg(seq, text, lang, labels):
+                    await self._write_assistant_message(turn, seq, text, lang, labels)
+
+                speech = SpeechOutput(turn, speech_deps, fallback_lang, write_assistant_msg)
                 turn.speech = speech
 
                 # Start TTS worker in TaskGroup
@@ -316,11 +321,22 @@ class TurnPipeline:
                         "lang": result.lang,
                     })
 
+                    # Write user message to DB
+                    self._spawn_background_fn(self._write_user_message(turn, result.text, result.lang))
+
                     # Store ASR result in trace. Auto has no single forced locale.
                     turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
                     turn.trace.lang["asr_reported"] = result.lang
                     turn.trace.transcript = redact_pii(result.text)
                     asr_reported = result.lang
+                    # Parallel short-audio fallback can label Cantonese as zh-CN.
+                    if self.session.lang_mode == "auto" and text:
+                        script_lang = detect_lang(text)
+                        if (
+                            script_lang in ("yue", "zh")
+                            and asr_reported in ("yue", "zh")
+                        ):
+                            asr_reported = script_lang
 
                     # Check low confidence
                     if result.confidence and result.confidence < 0.7:
@@ -418,6 +434,9 @@ class TurnPipeline:
 
             # Finish trace
             await self._finish_trace(turn, pipeline_start_ms)
+
+            # Update session last_turn_at
+            self._spawn_background_fn(self._update_session_last_turn(turn.session.session_id))
 
             # Return to idle
             await self.emit("state", self._build_state("idle"))
@@ -533,12 +552,64 @@ class TurnPipeline:
         })
 
         # Spawn background DB write (simplified: just log it)
-        self._spawn_background_fn(self._write_trace_db(turn.trace))
+        self._spawn_background_fn(self._write_trace_db(turn))
 
-    async def _write_trace_db(self, trace: Trace):
+    async def _write_trace_db(self, turn: TurnContext):
         """Write trace to database (background)."""
-        # Simplified: just log
-        logger.debug(f"Trace persisted: {trace.turn_id}")
+        try:
+            await self.deps.repo.execute(
+                """INSERT INTO traces (turn_id, session_id, created_at, json)
+                   VALUES (?, ?, ?, ?)""",
+                (turn.trace.turn_id, turn.trace.session_id, turn.now.isoformat(), turn.trace.model_dump_json()),
+            )
+        except Exception as e:
+            logger.error(f"Failed to write trace {turn.trace.turn_id}: {e}", exc_info=True)
+            # Add flag to trace (though it's already emitted)
+            if turn.trace.flags and "db_write_failed" not in turn.trace.flags:
+                turn.trace.flags.append("db_write_failed")
+
+    async def _write_user_message(self, turn: TurnContext, text: str, lang: str):
+        """Write user message to database (background)."""
+        try:
+            await self.deps.session_repo.write_message(
+                session_id=turn.session.session_id,
+                turn_no=turn.turn_no,
+                seq=0,
+                role="user",
+                text=text,
+                lang=lang,
+                source_labels=None,
+                created_at=turn.now.isoformat(),
+            )
+        except Exception as e:
+            logger.error(f"Failed to write user message: {e}", exc_info=True)
+
+    async def _write_assistant_message(
+        self, turn: TurnContext, seq: int, text: str, lang: str, source_labels: list[str]
+    ):
+        """Write assistant message to database (background)."""
+        try:
+            await self.deps.session_repo.write_message(
+                session_id=turn.session.session_id,
+                turn_no=turn.turn_no,
+                seq=seq,
+                role="assistant",
+                text=text,
+                lang=lang,
+                source_labels=source_labels,
+                created_at=clock.now().isoformat(),
+            )
+        except Exception as e:
+            logger.error(f"Failed to write assistant message: {e}", exc_info=True)
+
+    async def _update_session_last_turn(self, session_id: str):
+        """Update session's last_turn_at timestamp (background)."""
+        try:
+            await self.deps.session_repo.update_session_last_turn(
+                session_id, clock.now().isoformat()
+            )
+        except Exception as e:
+            logger.error(f"Failed to update session last_turn: {e}", exc_info=True)
 
     def _estimate_cost(self, tokens: dict) -> float | None:
         """Estimate cost from tokens."""

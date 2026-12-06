@@ -249,6 +249,23 @@ class TurnSummaryPayload(BaseModel):
     summary: TurnSummary
 
 
+class ConversationMessage(BaseModel):
+    """Message in conversation snapshot."""
+
+    role: Literal["user", "assistant"]
+    text: str
+    lang: Lang | None = None
+    turnNo: int
+    index: int  # seq
+    sourceLabels: list[str] | None = None
+
+
+class ConversationSnapshotPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    messages: list[ConversationMessage]
+
+
 class ErrorPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -299,6 +316,7 @@ SERVER_EVENTS = {
     "handoff_created",
     "turn_cancelled",
     "turn_summary",
+    "conversation_snapshot",
     "error",
     "pong",
 }
@@ -336,6 +354,7 @@ PAYLOAD_MODELS = {
     "handoff_created": HandoffCreatedPayload,
     "turn_cancelled": TurnCancelledPayload,
     "turn_summary": TurnSummaryPayload,
+    "conversation_snapshot": ConversationSnapshotPayload,
     "error": ErrorPayload,
     "pong": PongPayload,
 }

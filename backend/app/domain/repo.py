@@ -104,6 +104,58 @@ class Repository:
               embedding BLOB NOT NULL,
               created_at TEXT NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+              session_id TEXT PRIMARY KEY,
+              patient_id TEXT REFERENCES patients(patient_id) ON DELETE SET NULL,
+              status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended', 'handoff')),
+              lang_mode TEXT NOT NULL,
+              last_user_lang TEXT,
+              last_reply_lang TEXT,
+              pending_action_id TEXT,
+              pending_version INTEGER,
+              pending_kind TEXT,
+              pending_status TEXT,
+              pending_payload_json TEXT,
+              pending_payload_hash TEXT,
+              pending_expires_at TEXT,
+              started_at TEXT NOT NULL,
+              last_turn_at TEXT,
+              ended_at TEXT,
+              staff_note TEXT,
+              tags TEXT NOT NULL DEFAULT '[]',
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_sessions_status ON sessions(status);
+            CREATE INDEX IF NOT EXISTS ix_sessions_patient ON sessions(patient_id) WHERE patient_id IS NOT NULL;
+            CREATE INDEX IF NOT EXISTS ix_sessions_started ON sessions(started_at DESC);
+
+            CREATE TABLE IF NOT EXISTS messages (
+              message_id TEXT PRIMARY KEY,
+              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+              turn_no INTEGER NOT NULL,
+              seq INTEGER NOT NULL,
+              role TEXT NOT NULL CHECK (role IN ('user', 'assistant')),
+              text TEXT NOT NULL,
+              lang TEXT,
+              source_labels TEXT,
+              created_at TEXT NOT NULL,
+              UNIQUE (session_id, turn_no, seq)
+            );
+            CREATE INDEX IF NOT EXISTS ix_messages_session_turn ON messages(session_id, turn_no, seq);
+
+            CREATE TABLE IF NOT EXISTS session_events (
+              event_id TEXT PRIMARY KEY,
+              session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE,
+              turn_no INTEGER,
+              event_type TEXT NOT NULL,
+              payload_json TEXT NOT NULL,
+              created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS ix_events_session ON session_events(session_id, created_at);
+
+            CREATE INDEX IF NOT EXISTS ix_traces_session ON traces(session_id, created_at DESC);
         """)
 
         # Migrate existing DBs: add needs_name_review column if missing

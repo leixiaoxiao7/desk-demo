@@ -54,9 +54,10 @@ def compute_payload_hash(payload: dict[str, Any]) -> str:
 class ActionService:
     """Service for proposing and confirming user actions."""
 
-    def __init__(self, repo: Repository, clinic_data: dict[str, Any]):
+    def __init__(self, repo: Repository, clinic_data: dict[str, Any], session_repo=None):
         self.repo = repo
         self.clinic_data = clinic_data
+        self.session_repo = session_repo
         self._pending: dict[str, PendingAction] = {}  # session_id -> action
 
     def _generate_action_id(self) -> str:
@@ -180,6 +181,35 @@ class ActionService:
         )
 
         self._pending[session.session_id] = action
+
+        # Write event to database
+        if self.session_repo:
+            import asyncio
+            asyncio.create_task(self.session_repo.write_event(
+                session_id=session.session_id,
+                turn_no=None,  # Action events are session-level
+                event_type="action_proposed" if version == 1 else "action_updated",
+                payload={
+                    "action_id": action_id,
+                    "version": version,
+                    "kind": kind,
+                    "status": "pending",
+                },
+                created_at=now_dt.isoformat(),
+            ))
+
+            # Also update session's pending fields
+            asyncio.create_task(self.session_repo.update_session_pending(
+                session_id=session.session_id,
+                action_id=action_id,
+                version=version,
+                kind=kind,
+                status="pending",
+                payload_json=json.dumps(payload, ensure_ascii=False),
+                payload_hash=payload_hash,
+                expires_at=action.expires_at.isoformat(),
+            ))
+
         return action
 
     async def confirm(
@@ -256,6 +286,29 @@ class ActionService:
                 now_dt.isoformat(),
             ),
         )
+
+        # Write action_result event to database
+        if self.session_repo:
+            import asyncio
+            asyncio.create_task(self.session_repo.write_event(
+                session_id=session.session_id,
+                turn_no=None,
+                event_type="action_result",
+                payload=result,
+                created_at=now_dt.isoformat(),
+            ))
+
+            # Update session's pending to null (action executed)
+            asyncio.create_task(self.session_repo.update_session_pending(
+                session_id=session.session_id,
+                action_id=None,
+                version=None,
+                kind=None,
+                status=None,
+                payload_json=None,
+                payload_hash=None,
+                expires_at=None,
+            ))
 
         return result
 

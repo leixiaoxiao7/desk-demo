@@ -287,6 +287,19 @@ export interface TurnSummaryPayload {
   summary: TurnSummary;
 }
 
+export interface ConversationMessage {
+  role: "user" | "assistant";
+  text: string;
+  lang?: Lang;
+  turnNo: number;
+  index: number;
+  sourceLabels?: string[];
+}
+
+export interface ConversationSnapshotPayload {
+  messages: ConversationMessage[];
+}
+
 export interface ErrorPayload {
   code: string;
   message: string;
@@ -333,6 +346,7 @@ export const SERVER_EVENTS = new Set([
   "handoff_created",
   "turn_cancelled",
   "turn_summary",
+  "conversation_snapshot",
   "error",
   "pong",
 ]);
