@@ -10,6 +10,7 @@ from pydantic import BaseModel
 
 from app import clock
 from app.deps import get_deps
+from app.domain.names import kinship_relation
 from app.protocol.views import profile_view_from_context
 from app.runtime.latency import latency_stats
 
@@ -827,12 +828,50 @@ async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] |
     }
 
 
-async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, Any]]:
+def _visible_family_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop placeholder rows named with a bare kinship term (外公/外婆 …) when a
+    real-name row with the implied relation exists — the placeholder and that
+    person are the same relative recorded twice."""
+    def row_name(r: dict[str, Any]) -> str:
+        return r.get("name_zh") or r.get("name_en") or ""
+
+    real = [r for r in rows if kinship_relation(row_name(r)) is None]
+    visible = []
+    for r in rows:
+        implied = kinship_relation(row_name(r))
+        if implied is not None and any(x.get("relation") == implied for x in real):
+            continue
+        visible.append(r)
+    return visible
+
+
+def _contacts_summary(contacts: list[dict[str, Any]]) -> str:
+    """One-line account contacts for list cards, e.g.
+    '家属：李子轩（儿子） · 肖小（其他）；代约：王阿姨'."""
+    fam = [
+        f"{c['name']}（{c['relation_label']}）" if c.get("relation_label") else c["name"]
+        for c in contacts
+        if c["source"] == "family"
+    ]
+    proxy = [c["name"] for c in contacts if c["source"] == "appointment"]
+    parts = []
+    if fam:
+        parts.append("家属：" + " · ".join(fam))
+    if proxy:
+        parts.append("代约：" + " · ".join(proxy))
+    return "；".join(parts)
+
+
+async def _proxy_contacts_full(deps, patient_row: dict[str, Any]) -> tuple[list[dict[str, Any]], int]:
     """People booked through this account who have no patient file of their own.
 
     Union of confirmed family_members (source "family") and proxy names seen on
     the account's booked appointments (source "appointment"); family rows win
     on name collisions and the account holder's own name is excluded.
+    Kinship-placeholder family rows (name is a bare 外公/外婆 …) and bare
+    kinship proxy names fold into the family member of the implied relation.
+
+    Returns (contacts, visible_family_count).
     """
     pid = patient_row["patient_id"]
     contacts: list[dict[str, Any]] = []
@@ -844,7 +883,9 @@ async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, A
         (pid,),
         fetch_all=True,
     )
-    for m in fam_rows:
+    visible_fam = _visible_family_rows(fam_rows)
+    visible_relations = {m.get("relation") or "other" for m in visible_fam}
+    for m in visible_fam:
         name = m.get("name_zh") or m.get("name_en") or m["member_id"]
         seen.add(name)
         rel = m.get("relation") or "other"
@@ -863,6 +904,11 @@ async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, A
         name = a.get("patient_name")
         if not name or name in seen or name in own_names:
             continue
+        # A bare kinship proxy (外婆) folds into the family member of that
+        # relation instead of duplicating them as a 代约 contact.
+        implied = kinship_relation(name)
+        if implied is not None and implied in visible_relations:
+            continue
         seen.add(name)
         rel = a.get("relation")
         contacts.append(
@@ -872,6 +918,12 @@ async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, A
                 "source": "appointment",
             }
         )
+    return contacts, len(visible_fam)
+
+
+async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, Any]]:
+    """Contacts list part of _proxy_contacts_full (kept for focused callers)."""
+    contacts, _ = await _proxy_contacts_full(deps, patient_row)
     return contacts
 
 
@@ -907,10 +959,12 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
 
     preferences = await _patient_preferences(deps, patient_id)
 
-    family = await deps.repo.execute(
-        "SELECT * FROM family_members WHERE patient_id = ? ORDER BY created_at",
-        (patient_id,),
-        fetch_all=True,
+    family = _visible_family_rows(
+        await deps.repo.execute(
+            "SELECT * FROM family_members WHERE patient_id = ? ORDER BY created_at",
+            (patient_id,),
+            fetch_all=True,
+        )
     )
 
     appointments = await deps.repo.execute(
@@ -977,6 +1031,14 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
             for l in links
         ):
             continue
+        # A bare kinship proxy (外婆) is the same person as the family member
+        # of the implied relation — fold it into that node instead of drawing
+        # a duplicate 代约 spoke.
+        implied = kinship_relation(apt.get("patient_name"))
+        if implied is not None and any(
+            l["kind"] == "family_profile" and l["relation"] == implied for l in links
+        ):
+            continue
         links.append({
             "link_id": f"apt_{apt['ref']}",
             "kind": "appointment_proxy",
@@ -1009,7 +1071,9 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
     Returns:
         {patients: [{patient_id, phone_last4, name_zh, name_en, preferred_call, lang_pref,
                      family_count, appointment_count, created_at, household_summary?,
-                     proxy_contacts: [{name, relation_label?, source: family|appointment}]}]}
+                     contacts_summary?}]}
+        family_count counts visible family rows (kinship placeholders folded);
+        contacts_summary is the one-line "家属：…（关系）；代约：…" card tag.
     """
     deps = get_deps()
 
@@ -1041,7 +1105,11 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
                 item["household_summary"] = household["summary"]
             item.pop("reading_aliases", None)
             _annotate_phone(item)
-            item["proxy_contacts"] = await _proxy_contacts(deps, item)
+            contacts, family_visible = await _proxy_contacts_full(deps, item)
+            item["family_count"] = family_visible
+            summary = _contacts_summary(contacts)
+            if summary:
+                item["contacts_summary"] = summary
             patients.append(item)
 
         return {"patients": patients, "total": len(patients)}

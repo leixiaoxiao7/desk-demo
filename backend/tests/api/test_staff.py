@@ -406,3 +406,47 @@ async def test_proxy_contacts_family_wins_name_collision(repo):
 
     assert contacts == [{"name": "肖小", "relation_label": "其他", "source": "family"}]
 
+
+@pytest.mark.asyncio
+async def test_proxy_contacts_fold_kinship_placeholder(repo):
+    """外公 placeholder + 肖小 real member (both 'other') are one person: only
+    肖小 is listed, and the 外公 proxy appointment folds into her too."""
+    from app.api.staff import _proxy_contacts
+
+    await _seed_account(repo)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    for mid, nm in (("F0001", "肖小"), ("F0002", "外公")):
+        await repo.execute(
+            """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                           spelling_note, reading_aliases, needs_name_review,
+                                           proxy_confirmed_at, created_at, updated_at)
+               VALUES (?, 'P0001', 'other', ?, NULL, NULL, '{}', 0, ?, ?, ?)""",
+            (mid, nm, now_iso, now_iso, now_iso),
+        )
+    await repo.insert_appointment(
+        ref="100005", doctor_id="dr_chan_tm", branch_id="central", service_id="gp",
+        start="2026-12-13T09:00", patient_name="外公", phone="61234567",
+        patient_id="P0001", relation="other", status="booked",
+        created_by="assistant", created_at=now_iso,
+    )
+
+    row = {"patient_id": "P0001", "name_zh": "陳小明", "name_en": None}
+    contacts = await _proxy_contacts(_deps(repo), row)
+
+    assert contacts == [{"name": "肖小", "relation_label": "其他", "source": "family"}]
+
+
+def test_contacts_summary_formats_family_and_proxy():
+    """The list-card tag is one line: 家属 with relations, then 代约 names."""
+    from app.api.staff import _contacts_summary
+
+    assert _contacts_summary([
+        {"name": "李子轩", "relation_label": "儿子", "source": "family"},
+        {"name": "肖小", "relation_label": "其他", "source": "family"},
+        {"name": "王阿姨", "relation_label": None, "source": "appointment"},
+    ]) == "家属：李子轩（儿子） · 肖小（其他）；代约：王阿姨"
+    assert _contacts_summary([
+        {"name": "王阿姨", "relation_label": None, "source": "appointment"},
+    ]) == "代约：王阿姨"
+    assert _contacts_summary([]) == ""
+

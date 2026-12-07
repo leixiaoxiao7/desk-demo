@@ -831,3 +831,145 @@ async def test_book_sync_failure_does_not_fail_booking(service, repo, monkeypatc
     appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
     assert appt is not None
     assert appt["status"] == "booked"
+
+
+@pytest.mark.asyncio
+async def test_book_kinship_name_creates_no_family_row(service, repo):
+    """A proxy booking named with a bare kinship term (外婆) creates no
+    placeholder family row; the appointment itself keeps relation 'other'."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(service, session, _proxy_payload(patient_name="外婆"))
+    assert result["ok"] is True
+
+    fam = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_one=True
+    )
+    assert fam is None
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_book_kinship_name_folds_into_unique_member(service, repo):
+    """外婆 folds into the account's only 'other' member instead of duplicating her."""
+    await _seed_patient(repo)
+    now_iso = clock.now().isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES ('F0001', 'P0001', 'other', '肖小', NULL, NULL, '{}', 0, NULL, ?, ?)""",
+        (now_iso, now_iso),
+    )
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(service, session, _proxy_payload(patient_name="外婆"))
+    assert result["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1  # no placeholder row for 外婆
+    assert rows[0]["name_zh"] == "肖小"
+    assert rows[0]["proxy_confirmed_at"] is not None  # backfilled by the confirm
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "other"
+
+
+async def _confirm_family_save(service, session, **payload_overrides):
+    """Propose + confirm a family profile_update save."""
+    payload = {
+        "target": "family",
+        "relation": "other",
+        "name": "肖小",
+        "name_en": None,
+        "spelling_note": None,
+        "reading_aliases": {},
+    }
+    payload.update(payload_overrides)
+    action = await service.propose(session, "profile_update", payload, make_view("profile_update"))
+    return await service.confirm(session, action.action_id, action.version, action.payload_hash)
+
+
+@pytest.mark.asyncio
+async def test_family_save_merges_kinship_placeholder(service, repo):
+    """Saving the real name of a placeholder (外公) updates that row instead of
+    creating a second 'other' member — 外公 and 肖小 stay one person."""
+    await _seed_patient(repo)
+    now_iso = clock.now().isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES ('F0001', 'P0001', 'other', '外公', NULL, NULL, '{}', 0, ?, ?, ?)""",
+        (now_iso, now_iso, now_iso),
+    )
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_family_save(service, session)
+    assert result["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1
+    assert rows[0]["member_id"] == "F0001"  # placeholder row reused
+    assert rows[0]["name_zh"] == "肖小"  # real name replaces the kinship term
+    assert rows[0]["relation"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_family_save_dedupes_same_name(service, repo):
+    """Saving the same family member twice keeps a single row."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    assert (await _confirm_family_save(service, session))["ok"] is True
+    assert (await _confirm_family_save(service, session, spelling_note="小=大个小"))["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1
+
+
+@pytest.mark.asyncio
+async def test_family_save_mother_relation_overwrites(service, repo):
+    """§8.2: one row per mother/father/spouse; re-saving overwrites the name."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    assert (await _confirm_family_save(service, session, relation="mother", name="曾美華"))["ok"] is True
+    assert (await _confirm_family_save(service, session, relation="mother", name="林美華"))["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1
+    assert rows[0]["name_zh"] == "林美華"
+
+
+@pytest.mark.asyncio
+async def test_family_save_two_placeholders_no_merge(service, repo):
+    """Two same-relation placeholders make the match ambiguous — insert a new
+    row rather than guess which relative the caller meant."""
+    await _seed_patient(repo)
+    now_iso = clock.now().isoformat()
+    for mid, nm in (("F0001", "外公"), ("F0002", "外婆")):
+        await repo.execute(
+            """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                           spelling_note, reading_aliases, needs_name_review,
+                                           proxy_confirmed_at, created_at, updated_at)
+               VALUES (?, 'P0001', 'other', ?, NULL, NULL, '{}', 0, ?, ?, ?)""",
+            (mid, nm, now_iso, now_iso, now_iso),
+        )
+    session = MockSession("sess1", patient_id="P0001")
+
+    assert (await _confirm_family_save(service, session))["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 3

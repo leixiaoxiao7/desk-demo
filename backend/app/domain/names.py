@@ -571,3 +571,37 @@ def resolve_name(
     result.methods = methods
 
     return result
+
+
+# Bare kinship terms callers use instead of a name ("帮我外婆约"). A bare term
+# is a relation reference, not a person's name: records named with one are
+# placeholders that fold into the real-name member of the same relation.
+# Grandparents/uncles/aunts have no dedicated Relation value, so they map to
+# "other".
+KINSHIP_TERMS: dict[str, str] = {
+    "妈妈": "mother", "媽媽": "mother", "阿妈": "mother", "阿媽": "mother",
+    "妈咪": "mother", "媽咪": "mother",
+    "爸爸": "father", "阿爸": "father", "爹地": "father",
+    "老公": "spouse", "老婆": "spouse", "先生": "spouse", "太太": "spouse",
+    "儿子": "son", "兒子": "son", "仔仔": "son", "阿仔": "son",
+    "女儿": "daughter", "女兒": "daughter", "囡囡": "daughter", "阿女": "daughter",
+    "哥哥": "sibling", "姐姐": "sibling", "弟弟": "sibling", "妹妹": "sibling",
+    "阿哥": "sibling", "阿姐": "sibling", "阿弟": "sibling", "阿妹": "sibling",
+    "外公": "other", "外婆": "other", "公公": "other", "婆婆": "other",
+    "爷爷": "other", "爺爺": "other", "奶奶": "other", "阿公": "other",
+    "阿嫲": "other", "嫲嫲": "other", "姥爷": "other", "姥爺": "other", "姥姥": "other",
+    "舅舅": "other", "舅父": "other", "舅母": "other",
+    "姨妈": "other", "姨媽": "other", "姨姨": "other", "姑妈": "other", "姑媽": "other",
+    "姑姑": "other", "姑姐": "other", "叔叔": "other", "伯伯": "other",
+    "婶婶": "other", "嬸嬸": "other", "姨丈": "other",
+}
+
+
+def kinship_relation(name: str | None) -> str | None:
+    """Return the relation implied by a bare kinship term, else None.
+
+    Exact match only — "王阿姨" is a name, "外婆" is a placeholder.
+    """
+    if not name:
+        return None
+    return KINSHIP_TERMS.get(name.strip())

@@ -8,6 +8,7 @@ from typing import Any, Literal, Protocol
 from pydantic import BaseModel
 
 from app import clock
+from app.domain.names import kinship_relation
 from app.domain.repo import Repository
 from app.domain.schedule import normalize_start
 from app.protocol.errors import DomainError, ErrorCode
@@ -557,6 +558,13 @@ class ActionService:
 
         member_id = payload.get("member_id")
         if not member_id:
+            # Reuse an existing row for the same person (exact name, §8.2
+            # relation match, or a kinship placeholder this save names) instead
+            # of inserting a duplicate.
+            member_id = await self._find_family_member_id(
+                session.patient_id, payload["relation"], payload.get("name"), payload.get("name_en")
+            )
+        if not member_id:
             # Generate new member_id
             member_id = await self._generate_family_member_id()
 
@@ -673,6 +681,49 @@ class ActionService:
             num = 3  # Start from P0003 (P0001, P0002 are seed)
         return f"P{num:04d}"
 
+    async def _find_family_member_id(
+        self, patient_id: str, relation: str, name_zh: str | None, name_en: str | None
+    ) -> str | None:
+        """Find the family row a save should update instead of duplicating.
+
+        Order: exact name match; mother/father/spouse match by relation (§8.2,
+        one row each); then a unique placeholder row named with a bare kinship
+        term (外公/外婆 …) whose implied relation matches — the caller is
+        giving the real name of the person that placeholder stood for.
+        """
+        if name_zh or name_en:
+            row = await self.repo.execute(
+                "SELECT member_id FROM family_members WHERE patient_id = ?"
+                " AND (name_zh = ? OR name_en = ?)",
+                (patient_id, name_zh or "", name_en or ""),
+                fetch_one=True,
+            )
+            if row:
+                return str(row["member_id"])
+
+        if relation in ("mother", "father", "spouse"):
+            row = await self.repo.execute(
+                "SELECT member_id FROM family_members WHERE patient_id = ? AND relation = ?",
+                (patient_id, relation),
+                fetch_one=True,
+            )
+            if row:
+                return str(row["member_id"])
+
+        rows = await self.repo.execute(
+            "SELECT member_id, relation, name_zh, name_en FROM family_members WHERE patient_id = ?",
+            (patient_id,),
+            fetch_all=True,
+        )
+        placeholders = [
+            r
+            for r in rows
+            if kinship_relation(r.get("name_zh") or r.get("name_en")) == relation
+        ]
+        if len(placeholders) == 1:
+            return str(placeholders[0]["member_id"])
+        return None
+
     async def _generate_family_member_id(self) -> str:
         """Generate next family member ID."""
         row = await self.repo.execute(
@@ -696,6 +747,30 @@ class ActionService:
         authorization, so proxy_confirmed_at is set on new rows. Returns the
         stored member's relation so the appointment can inherit it.
         """
+        implied = kinship_relation(name)
+        if implied is not None:
+            # A bare kinship term (外婆/外公/妈妈 …) is a relation reference,
+            # not a person's name. Never create a family row named with it:
+            # fold into the account's unique member of that relation when one
+            # exists; otherwise leave the booking as an appointment-proxy
+            # record (the staff graph shows it as 代约).
+            rows = await self.repo.execute(
+                "SELECT member_id, relation FROM family_members"
+                " WHERE patient_id = ? AND relation = ?",
+                (patient_id, implied),
+                fetch_all=True,
+            )
+            now_iso = now_dt.isoformat()
+            if len(rows) == 1:
+                await self.repo.execute(
+                    "UPDATE family_members"
+                    " SET proxy_confirmed_at = COALESCE(proxy_confirmed_at, ?), updated_at = ?"
+                    " WHERE member_id = ?",
+                    (now_iso, now_iso, rows[0]["member_id"]),
+                )
+                return str(rows[0]["relation"])
+            return implied
+
         is_parent_spouse = relation in ("mother", "father", "spouse")
         if is_parent_spouse:
             row = await self.repo.execute(
