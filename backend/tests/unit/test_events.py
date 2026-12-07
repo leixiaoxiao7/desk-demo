@@ -141,6 +141,7 @@ def test_server_events_set():
     """Test SERVER_EVENTS contains expected events."""
     assert "hello_ack" in SERVER_EVENTS
     assert "assistant_sentence" in SERVER_EVENTS
+    assert "clear_audio" in SERVER_EVENTS
     assert "error" in SERVER_EVENTS
     assert "hello" not in SERVER_EVENTS  # client event
 

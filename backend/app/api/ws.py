@@ -15,6 +15,7 @@ from app.deps import get_deps
 from app.protocol.errors import DomainError, ErrorCode
 from app.protocol.events import CLIENT_EVENTS, PAYLOAD_MODELS, Envelope
 from app.protocol.frames import KIND_CLIENT_AUDIO, unpack_frame
+from app.runtime.latency import note_barge_in
 from app.runtime.outbox import Outbox
 from app.runtime.registry import SessionRegistry
 from app.runtime.session import (
@@ -29,14 +30,17 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-VAD_CONFIG = {
-    "noise_floor_multiplier": 3.0,
-    "speech_start_ms": 60,
-    "speech_end_ms": 400,
-    "barge_in_ms": 200,
-    "playback_threshold_multiplier": 8.0,
-    "playback_duration_ms": 300,
-}
+def _vad_config() -> dict[str, float | int]:
+    """Thresholds for the client VAD. Playback uses a higher gate so speaker
+    echo does not look like the user talking."""
+    return {
+        "noise_floor_multiplier": settings.noise_floor_multiplier,
+        "speech_start_ms": 60,
+        "speech_end_ms": settings.speech_end_ms,
+        "barge_in_ms": 200,
+        "playback_threshold_multiplier": settings.playback_threshold_multiplier,
+        "playback_duration_ms": settings.barge_in_duration_ms,
+    }
 
 
 def _hello_capability_flags() -> dict[str, bool]:
@@ -430,7 +434,7 @@ async def websocket_endpoint(
                             },
                             "langgraph": settings.use_langgraph,
                             "capabilities": _hello_capability_flags(),
-                            "vad_config": VAD_CONFIG,
+                            "vad_config": _vad_config(),
                         },
                     })
 
@@ -498,7 +502,7 @@ async def websocket_endpoint(
                                 },
                                 "langgraph": settings.use_langgraph,
                                 "capabilities": _hello_capability_flags(),
-                                "vad_config": VAD_CONFIG,
+                                "vad_config": _vad_config(),
                             },
                         })
 
@@ -627,7 +631,7 @@ async def websocket_endpoint(
                                 },
                                 "langgraph": settings.use_langgraph,
                                 "capabilities": _hello_capability_flags(),
-                                "vad_config": VAD_CONFIG,
+                                "vad_config": _vad_config(),
                             },
                         })
 
@@ -678,7 +682,7 @@ async def websocket_endpoint(
                         },
                         "langgraph": settings.use_langgraph,
                         "capabilities": _hello_capability_flags(),
-                        "vad_config": VAD_CONFIG,
+                        "vad_config": _vad_config(),
                     },
                 })
 
@@ -840,7 +844,31 @@ async def websocket_endpoint(
                     is_recording = False
 
                 elif event_type == "barge_in":
+                    # Tell the client to drop queued audio before awaiting
+                    # cancellation. The turn's finally block can take the rest
+                    # of the 300ms budget; playback must not wait for it.
+                    barge_started = time.perf_counter()
                     last_barge_in_ts = time.time()
+                    active = session.pipeline.active_turn
+                    if active is not None:
+                        active.timings["barge_in_detected"] = time.time()
+                    await session.outbox.send_json({
+                        "type": "clear_audio",
+                        "id": f"{envelope.id}:clear",
+                        "ts": int(time.time() * 1000),
+                        "turn_no": payload.turn_no,
+                        "payload": {},
+                    })
+                    server_ms = (time.perf_counter() - barge_started) * 1000
+                    if active is not None:
+                        active.timings["barge_in_stopped"] = time.time()
+                        active.timings["barge_in_server_ms"] = server_ms
+                    note_barge_in(server_ms)
+                    logger.info(
+                        "[Barge-in] Processed in %.0fms for turn %s",
+                        server_ms,
+                        payload.turn_no,
+                    )
                     await session.cancel_current_turn()
                     await session.outbox.send_json({
                         "type": "turn_cancelled",

@@ -264,6 +264,12 @@ class TurnEndPayload(BaseModel):
     auto_restart: bool = True
 
 
+class ClearAudioPayload(BaseModel):
+    """Ask the client to drop queued TTS immediately (barge-in)."""
+
+    model_config = {"extra": "forbid"}
+
+
 class TurnSummaryPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -348,6 +354,7 @@ SERVER_EVENTS = {
     "handoff_created",
     "turn_cancelled",
     "turn_end",
+    "clear_audio",
     "turn_summary",
     "conversation_snapshot",
     "error",
@@ -390,6 +397,7 @@ PAYLOAD_MODELS = {
     "handoff_created": HandoffCreatedPayload,
     "turn_cancelled": TurnCancelledPayload,
     "turn_end": TurnEndPayload,
+    "clear_audio": ClearAudioPayload,
     "turn_summary": TurnSummaryPayload,
     "conversation_snapshot": ConversationSnapshotPayload,
     "error": ErrorPayload,

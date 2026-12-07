@@ -2,7 +2,6 @@
 import pytest
 
 from app.audio.vad import (
-    BARGE_IN_MS,
     FRAME_SIZE_MS,
     NOISE_FLOOR_DURATION_MS,
     SPEECH_END_MS,
@@ -84,7 +83,7 @@ def test_vad_speech_end():
 
 
 def test_vad_barge_in_during_playback():
-    """Test barge-in detection (200 ms sustained speech during playback)."""
+    """Playback barge-in needs energy above 8× noise for 300 ms."""
     vad = VadState()
     _calibrate(vad, noise_level=100)
 
@@ -94,21 +93,75 @@ def test_vad_barge_in_during_playback():
     result = vad.process_frame(_make_frame(400))
     assert result["event"] == "speech_start"
 
-    # Set playback state
     vad.set_playback_state(True)
+    assert vad.threshold == pytest.approx(vad.noise_floor * 8)
 
-    # Send 9 frames @ 400 (180 ms, not enough for barge-in)
-    for _ in range(9):
-        result = vad.process_frame(_make_frame(400))
+    loud = int(vad.threshold) + 100
+    playback_frames = 300 // FRAME_SIZE_MS  # 15
+    for _ in range(playback_frames - 1):
+        result = vad.process_frame(_make_frame(loud))
         assert result["event"] is None
 
-    # 10th frame: triggers barge-in (200 ms sustained during playback)
-    result = vad.process_frame(_make_frame(400))
+    result = vad.process_frame(_make_frame(loud))
     assert result["event"] == "barge_in"
 
-    # Subsequent frames: no more barge-in events
-    result = vad.process_frame(_make_frame(400))
+    result = vad.process_frame(_make_frame(loud))
     assert result["event"] is None
+
+
+def test_playback_echo_does_not_barge_in():
+    """Energy between 3× and 8× noise is speech when idle, echo while playing."""
+    vad = VadState()
+    _calibrate(vad, noise_level=100)
+    for _ in range(3):
+        vad.process_frame(_make_frame(400))
+    assert vad.state == "speaking"
+
+    vad.set_playback_state(True)
+    for _ in range(20):
+        result = vad.process_frame(_make_frame(400))
+        assert result["event"] is None
+    assert vad.barge_in_speech_frames == 0
+
+
+def test_playback_threshold_restores_after_stop():
+    vad = VadState()
+    _calibrate(vad, noise_level=100)
+    normal = vad.threshold
+    vad.set_playback_state(True)
+    assert vad.threshold == pytest.approx(normal * 8 / 3)
+    vad.set_playback_state(False)
+    assert vad.threshold == pytest.approx(normal)
+    assert vad.is_playing is False
+
+
+def test_noise_floor_adapts_and_clamps():
+    """20th percentile tracks a new ambient and stays inside the clamp."""
+    vad = VadState()
+    _calibrate(vad, noise_level=200)
+
+    for _ in range(200):
+        vad.process_frame(_make_frame(1000))
+    assert vad.noise_floor == pytest.approx(1000)
+    assert vad.threshold == pytest.approx(3000)
+
+    for _ in range(200):
+        vad.process_frame(_make_frame(1))
+    assert vad.noise_floor == vad.noise_floor_min
+
+    for _ in range(200):
+        vad.process_frame(_make_frame(20000))
+    assert vad.noise_floor == vad.noise_floor_max
+
+
+def test_playback_echo_is_excluded_from_noise_floor():
+    vad = VadState()
+    _calibrate(vad, noise_level=200)
+    floor = vad.noise_floor
+    vad.set_playback_state(True)
+    for _ in range(200):
+        vad.process_frame(_make_frame(4000))
+    assert vad.noise_floor == pytest.approx(floor)
 
 
 def test_vad_no_barge_in_without_playback():

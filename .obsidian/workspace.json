@@ -13,12 +13,12 @@
             "state": {
               "type": "markdown",
               "state": {
-                "file": "docs/FINAL_SPRINT_PLAN.md",
+                "file": "docs/voice_continuous_plan.md",
                 "mode": "source",
                 "source": false
               },
               "icon": "lucide-file",
-              "title": "FINAL_SPRINT_PLAN"
+              "title": "voice_continuous_plan"
             }
           }
         ]
@@ -188,21 +188,24 @@
       "bases:Create new base": false
     }
   },
-  "active": "3b3aeb2c730f01e1",
+  "active": "01ce6a90975a2e09",
   "lastOpenFiles": [
+    "backend/tests/unit/__pycache__/test_latency_stats.cpython-312-pytest-9.2.0.pyc",
+    "backend/app/runtime/__pycache__/latency.cpython-312.pyc",
+    "frontend/src/views/MetricsView.vue",
+    "backend/tests/unit/test_latency_stats.py",
+    "backend/app/runtime/latency.py",
+    "frontend/dist/assets/index-BtkPqatu.js",
+    "frontend/dist/assets/index-UXFnssvB.css",
+    "frontend/vite.config.ts.timestamp-1796639226895-97fd04cc3643b.mjs",
+    "frontend/src/components/VoiceModeSwitch.vue",
+    "frontend/dist/assets/index-BMOX1-GG.js",
+    "frontend/vite.config.ts.timestamp-1796637689136-5261c79e16163.mjs",
+    "docs/ui/receptionist-ai-monitor.svg",
+    "docs/FINAL_SPRINT_PLAN.md",
     "docs/save/voice_continuous_plan.md",
-    "docs/save",
     "docs/voice_continuous_plan.md",
-    "frontend/vite.config.ts.timestamp-1796609591902-8d5c2a2b3ff5c.mjs",
-    "frontend/dist/assets/index-DzGnFy99.js",
-    "frontend/dist/assets/index-CaxhJAfj.css",
-    "frontend/vite.config.ts.timestamp-1796609368417-fc69fc4268e168.mjs",
     "docs/known_limits.md",
-    "backend/tests/integration/__pycache__/test_booking_party.cpython-312-pytest-9.2.0.pyc",
-    "backend/tests/integration/test_booking_party.py",
-    "backend/evalset/results/mock_1796606790216.json",
-    "backend/tests/integration/__pycache__/test_confirm_flow.cpython-312-pytest-9.2.0.pyc",
-    "backend/tests/integration/test_confirm_flow.py",
     "docs/DEV_ASSESSMENT_24H.md",
     "docs/ui/README.md",
     "docs/ui/roles/patient.jpg",

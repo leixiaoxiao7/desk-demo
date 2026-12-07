@@ -4,7 +4,7 @@
  */
 
 import { ref } from "vue";
-import { getWSClient, sendPlaybackDone, bargeIn, state, getState } from "../state/session";
+import { getWSClient, sendPlaybackDone, bargeIn, state, getState, onClearAudio } from "../state/session";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
 import audioCapture from "./capture";
 
@@ -33,12 +33,25 @@ class AudioPlayer {
   // Views call initialize() on mount and release() on unmount; a leaked
   // subscription decodes every frame twice and replays the first chunk.
   private unsubscribeBinary: (() => void) | null = null;
+  private unsubscribeJson: (() => void) | null = null;
+  private unsubscribeClear: (() => void) | null = null;
+  private pendingDecodes = 0;
+  private audioTurnNo: number | null = null;
+  private endedTurns = new Set<number>();
+  private playbackSettled = false;
+  private suppressEnd = false;
+  private discardedTurn: number | null = null;
+  private hangoverTimer: ReturnType<typeof setTimeout> | null = null;
+  private gapTimer: ReturnType<typeof setTimeout> | null = null;
+  private gapTailTimer: ReturnType<typeof setTimeout> | null = null;
+  private playGeneration = 0;
 
   async initialize(): Promise<void> {
     if (this.audioContext) return;
 
     this.audioContext = new AudioContext();
     console.log("[Player] Initialized, state:", this.audioContext.state);
+    audioCapture.setPlaybackInterrupt(() => this.stop());
 
     // Autoplay policy: an AudioContext created without a user gesture
     // starts suspended and plays silence. initialize() runs on mount
@@ -50,6 +63,23 @@ class AudioPlayer {
     this.unsubscribeBinary = getWSClient().onBinary((header, payload) => {
       if (header.kind === KIND_SERVER_AUDIO) {
         this.handleServerAudio(header.turn_no, header.seq, payload, header.flags);
+      }
+    });
+    this.unsubscribeClear?.();
+    this.unsubscribeClear = onClearAudio(() => {
+      this.clearQueue();
+      audioCapture.onClearAudio();
+    });
+    this.unsubscribeJson?.();
+    this.unsubscribeJson = getWSClient().onJson((envelope) => {
+      if (envelope.type === "turn_end") {
+        const turnNo =
+          typeof envelope.turn_no === "number"
+            ? envelope.turn_no
+            : typeof envelope.payload?.turn_no === "number"
+              ? envelope.payload.turn_no
+              : null;
+        this.onTurnEnd(turnNo);
       }
     });
   }
@@ -100,13 +130,20 @@ class AudioPlayer {
       }`
     );
 
+    if (this.discardedTurn !== null && turnNo <= this.discardedTurn) {
+      return;
+    }
+    if (this.playbackSettled && this.audioTurnNo === turnNo) {
+      return;
+    }
+
     // Discard audio from turns older than current
     if (this.currentTurnNo !== null && turnNo < this.currentTurnNo) {
       console.log(`[Player] Discard old turn ${turnNo} (current: ${this.currentTurnNo})`);
       return;
     }
 
-    // Decode audio (server sends WAV or MP3)
+    this.noteTurnAudio(turnNo);
     this.decodeAndEnqueue(turnNo, index, payload);
   }
 
@@ -115,30 +152,39 @@ class AudioPlayer {
     index: number,
     payload: ArrayBuffer
   ): Promise<void> {
-    if (!this.audioContext) {
-      await this.initialize();
-    }
-
-    if (!this.audioContext) return;
-
+    this.pendingDecodes++;
     try {
+      if (!this.audioContext) {
+        await this.initialize();
+      }
+      if (!this.audioContext) return;
+      if (this.discardedTurn !== null && turnNo <= this.discardedTurn) return;
+
       const audioBuffer = await this.audioContext.decodeAudioData(payload.slice(0));
+      if (this.discardedTurn !== null && turnNo <= this.discardedTurn) return;
+      if (this.playbackSettled && this.audioTurnNo === turnNo) return;
+
       const key = `${turnNo}:${index}`;
       this.queue.set(key, { turnNo, index, buffer: audioBuffer });
 
-      // Start playback if not already playing
       if (!this.isPlaying) {
         this.playNext();
       }
     } catch (err) {
       console.error(`[Player] Failed to decode audio turn:${turnNo} idx:${index}:`, err);
+    } finally {
+      this.pendingDecodes--;
+      if (!this.isPlaying && this.queue.size === 0) {
+        this.onQueueDrained();
+      }
     }
   }
 
   private onPlaybackEnd(): void {
+    if (this.playbackSettled || this.suppressEnd) return;
+    this.playbackSettled = true;
     this.isPlaying = false;
-
-    audioCapture.setPlaybackState(false);
+    this.clearGapTimeout();
 
     const finishedTurnNo = this.currentTurnNo;
 
@@ -153,6 +199,10 @@ class AudioPlayer {
       this.interrupted = false;
     }
 
+    // Speaker cone is still moving. Hold the high threshold across that tail
+    // so the open mic does not treat the end of the sentence as the user.
+    this.armHangover();
+
     const session = getState();
     if (session.voiceMode === "streamline" && session.autoRestart) {
       console.log("[Player] Streamline mode: auto-restarting");
@@ -163,6 +213,83 @@ class AudioPlayer {
     } else {
       console.log("[Player] Traditional mode: waiting for user action");
     }
+  }
+
+  private onQueueDrained(): void {
+    if (this.suppressEnd || this.playbackSettled) return;
+    if (this.pendingDecodes > 0 || this.isPlaying || this.queue.size > 0) return;
+    if (this.audioTurnNo === null) return;
+
+    const session = getState();
+    const holdForGap = session.voiceMode === "streamline" && session.autoRestart;
+    if (holdForGap && !this.endedTurns.has(this.audioTurnNo)) {
+      this.checkQueueGap();
+      return;
+    }
+    this.onPlaybackEnd();
+  }
+
+  /** Silence between sentences. The first 200 ms stays gated: that is tail, not a pause. */
+  private checkQueueGap(): void {
+    if (this.gapTailTimer !== null || this.gapTimer !== null) return;
+    audioCapture.setPlaybackState(true, false);
+    this.gapTailTimer = setTimeout(() => {
+      this.gapTailTimer = null;
+      if (this.isPlaying || this.playbackSettled || this.suppressEnd) return;
+      if (this.queue.size > 0 || this.pendingDecodes > 0) return;
+      audioCapture.setPlaybackState(true, true);
+      console.log("[Player] Queue gap: listening between sentences");
+      this.gapTimer = setTimeout(() => {
+        this.gapTimer = null;
+        if (this.audioTurnNo !== null) this.endedTurns.add(this.audioTurnNo);
+        this.onQueueDrained();
+      }, 12000);
+    }, 200);
+  }
+
+  private onTurnEnd(turnNo: number | null): void {
+    if (turnNo !== null) this.endedTurns.add(turnNo);
+    if (!this.isPlaying && this.queue.size === 0 && this.pendingDecodes === 0) {
+      this.onQueueDrained();
+    }
+  }
+
+  private noteTurnAudio(turnNo: number): void {
+    if (this.playbackSettled && this.audioTurnNo === turnNo) return;
+    if (this.audioTurnNo === turnNo) return;
+    this.clearHangover();
+    this.clearGapTimeout();
+    this.audioTurnNo = turnNo;
+    this.playbackSettled = false;
+    this.suppressEnd = false;
+  }
+
+  private clearHangover(): void {
+    if (this.hangoverTimer !== null) {
+      clearTimeout(this.hangoverTimer);
+      this.hangoverTimer = null;
+    }
+  }
+
+  private clearGapTimeout(): void {
+    if (this.gapTimer !== null) {
+      clearTimeout(this.gapTimer);
+      this.gapTimer = null;
+    }
+    if (this.gapTailTimer !== null) {
+      clearTimeout(this.gapTailTimer);
+      this.gapTailTimer = null;
+    }
+  }
+
+  private armHangover(): void {
+    this.clearHangover();
+    audioCapture.setPlaybackState(true, false);
+    const ms = getState().helloAck.vadConfig?.playback_duration_ms ?? 300;
+    this.hangoverTimer = setTimeout(() => {
+      this.hangoverTimer = null;
+      audioCapture.setPlaybackState(false, false);
+    }, ms);
   }
 
   private playNext(): void {
@@ -179,7 +306,9 @@ class AudioPlayer {
     });
 
     if (entries.length === 0) {
-      this.onPlaybackEnd();
+      this.isPlaying = false;
+      this.currentSource = null;
+      this.onQueueDrained();
       return;
     }
 
@@ -205,19 +334,22 @@ class AudioPlayer {
       this.currentTurnNo = audio.turnNo;
       this.playbackStartTime = Date.now();
       this.interrupted = false;
-
-      // Notify VAD: playback started
-      audioCapture.setPlaybackState(true);
     }
 
-    // Create and play audio source
+    this.clearHangover();
+    this.clearGapTimeout();
+    // Audible audio is never a gap, even when this is the last queued chunk.
+    audioCapture.setPlaybackState(true, false);
+
     const source = this.audioContext.createBufferSource();
     source.buffer = audio.buffer;
     source.connect(this.audioContext.destination);
 
+    const generation = this.playGeneration;
     source.onended = () => {
-      this.currentSource = null;
-      this.playNext(); // Play next chunk
+      if (generation !== this.playGeneration) return;
+      if (this.currentSource === source) this.currentSource = null;
+      this.playNext();
     };
 
     this.currentSource = source;
@@ -237,14 +369,21 @@ class AudioPlayer {
     if (!this.isPlaying) this.playNext();
   }
 
-  stop(): void {
-    console.log("[Player] Stop (barge-in)");
+  /**
+   * Drop queued TTS and stop the buffer that is sounding now.
+   * Late chunks for this turn stay discarded via discardedTurn.
+   */
+  clearQueue(): void {
+    const queueLength = this.queue.size;
+    console.log(`[Player] Clearing queue (${queueLength} chunks) due to barge-in`);
+    this.playGeneration++;
+    this.suppressEnd = true;
+    if (this.audioTurnNo !== null) this.discardedTurn = this.audioTurnNo;
+    this.clearHangover();
+    this.clearGapTimeout();
     audioBlocked.value = false;
+    audioCapture.setPlaybackState(false, false);
 
-    // Notify VAD: playback stopped
-    audioCapture.setPlaybackState(false);
-
-    // Stop current playback
     if (this.currentSource) {
       try {
         this.currentSource.stop();
@@ -254,12 +393,13 @@ class AudioPlayer {
       this.currentSource = null;
     }
 
-    // Clear queue
     this.queue.clear();
     this.isPlaying = false;
     this.interrupted = true;
+  }
 
-    // Don't send playback_done here - barge_in event handles turn cancellation
+  stop(): void {
+    this.clearQueue();
   }
 
   /**
@@ -269,7 +409,12 @@ class AudioPlayer {
    * state.phase alone cannot be trusted for barge-in decisions.
    */
   get isPlayingAudio(): boolean {
-    return this.isPlaying || this.queue.size > 0;
+    return (
+      this.isPlaying ||
+      this.queue.size > 0 ||
+      this.pendingDecodes > 0 ||
+      (this.audioTurnNo !== null && !this.playbackSettled && !this.suppressEnd)
+    );
   }
 
   /**
@@ -286,6 +431,7 @@ class AudioPlayer {
       this.stop();
     }
     // turn_no is advisory: the server cancels whatever turn is active.
+    audioCapture.markBargeIn();
     bargeIn(state.currentTurn.turnNo ?? this.currentTurnNo ?? 0);
     console.log(`[Player] Interrupt (playing:${playing} phase:${state.phase})`);
     return true;
@@ -296,6 +442,10 @@ class AudioPlayer {
     this.removeResumeListener();
     this.unsubscribeBinary?.();
     this.unsubscribeBinary = null;
+    this.unsubscribeJson?.();
+    this.unsubscribeJson = null;
+    this.unsubscribeClear?.();
+    this.unsubscribeClear = null;
 
     if (this.audioContext) {
       this.audioContext.close();

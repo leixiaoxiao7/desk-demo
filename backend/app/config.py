@@ -29,6 +29,12 @@ class Settings(BaseSettings):
     enable_voice_confirm: bool = Field(default=False, alias="ENABLE_VOICE_CONFIRM")
     enable_filler: bool = Field(default=False, alias="ENABLE_FILLER")
     continuous_mode: bool = Field(default=True, alias="ENABLE_CONTINUOUS_MODE")
+    speech_end_ms: int = Field(default=400, alias="SPEECH_END_MS")
+    noise_floor_multiplier: float = Field(default=3.0, alias="NOISE_FLOOR_MULTIPLIER")
+    playback_threshold_multiplier: float = Field(
+        default=8.0, alias="PLAYBACK_THRESHOLD_MULTIPLIER"
+    )
+    barge_in_duration_ms: int = Field(default=300, alias="BARGE_IN_DURATION_MS")
 
     # Mock provider settings
     mock_asr_text: str = Field(default="你好", alias="MOCK_ASR_TEXT")

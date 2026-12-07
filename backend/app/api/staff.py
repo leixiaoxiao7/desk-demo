@@ -11,6 +11,7 @@ from pydantic import BaseModel
 from app import clock
 from app.deps import get_deps
 from app.protocol.views import profile_view_from_context
+from app.runtime.latency import latency_stats
 
 logger = logging.getLogger(__name__)
 
@@ -1084,6 +1085,12 @@ async def get_patient(patient_id: str) -> dict[str, Any]:
     except Exception as e:
         logger.error(f"Failed to get patient: {e}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to get patient")
+
+
+@router.get("/api/staff/latency-stats")
+async def get_latency_stats() -> dict[str, Any]:
+    """P50/P95 for the last 50 voice turns, plus barge-in server latency."""
+    return latency_stats()
 
 
 @router.get("/api/staff/doctor/{doctor_id}/appointments")

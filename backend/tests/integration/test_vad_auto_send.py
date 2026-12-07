@@ -118,6 +118,10 @@ async def test_vad_auto_send_with_pre_roll(monkeypatch):
     from app.config import settings
 
     monkeypatch.setattr(settings, "continuous_mode", True)
+    monkeypatch.setattr(settings, "noise_floor_multiplier", 3.5)
+    monkeypatch.setattr(settings, "playback_threshold_multiplier", 9.0)
+    monkeypatch.setattr(settings, "barge_in_duration_ms", 320)
+    monkeypatch.setattr(settings, "speech_end_ms", 450)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
@@ -127,7 +131,11 @@ async def test_vad_auto_send_with_pre_roll(monkeypatch):
             caps = hello_ack["payload"]["capabilities"]
             assert caps["continuous_mode"] is True
             assert caps["barge_in_vad"] is True
-            assert hello_ack["payload"].get("vad_config", {}).get("speech_end_ms") == 400
+            vad = hello_ack["payload"].get("vad_config", {})
+            assert vad.get("speech_end_ms") == 450
+            assert vad.get("noise_floor_multiplier") == 3.5
+            assert vad.get("playback_threshold_multiplier") == 9.0
+            assert vad.get("playback_duration_ms") == 320
 
             # Pre-roll only: the guard must still see a clip long enough to
             # count as a real attempt.

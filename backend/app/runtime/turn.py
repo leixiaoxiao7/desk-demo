@@ -19,6 +19,7 @@ from app.memory.privacy import filter as filter_for_memory, redact_pii
 from app.observability.trace import Span, Trace
 from app.protocol.errors import DomainError, ProviderError
 from app.protocol.views import profile_view_from_context
+from app.runtime.latency import record_completed_turn
 from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
 from app.voice.language import (
@@ -211,7 +212,8 @@ class TurnContext:
     # Final state
     final_state: dict | None = None
 
-    # Latency milestones (wall-clock seconds via time.time())
+    # Milestone timestamps are wall-clock seconds (time.time()).
+    # barge_in_server_ms is a duration, in milliseconds.
     timings: dict[str, float] = field(default_factory=dict)
 
     async def emit(self, event_type: str, payload: dict) -> None:
@@ -275,6 +277,7 @@ class TurnPipeline:
         self._clinic: Any = None
         self._spawn_background_fn = spawn_background_fn or self._spawn_background
         self._completed_turn_timings: dict[int, dict[str, float]] = {}
+        self.active_turn: TurnContext | None = None
 
     def _get_clinic(self):
         """Load the Clinic domain object once (deps.clinic_data is a raw dict)."""
@@ -335,6 +338,7 @@ class TurnPipeline:
             turn.timings.update(self.session.ingress_timings)
             self.session.ingress_timings.clear()
 
+        self.active_turn = turn
         pipeline_start_ms = int(time.time() * 1000)
         asr_reported = None
 
@@ -613,8 +617,13 @@ class TurnPipeline:
             # Update session last_turn_at
             self._spawn_background_fn(self._update_session_last_turn(turn.session.session_id))
 
-            # Return to idle
-            await self.emit("state", self._build_state("idle"))
+            # Return to idle. Drop the live-turn pointer even if the client
+            # is already gone, so a late barge-in cannot stamp a finished turn.
+            try:
+                await self.emit("state", self._build_state("idle"))
+            finally:
+                if self.active_turn is turn:
+                    self.active_turn = None
 
     async def _run_graph(self, turn: TurnContext) -> dict:
         """Run agent graph (LangGraph or backup executor)."""
@@ -807,7 +816,9 @@ class TurnPipeline:
         pipeline_end_ms = int(time.time() * 1000)
         turn.trace.metrics["total_ms"] = pipeline_end_ms - pipeline_start_ms
 
-        self._completed_turn_timings[turn.turn_no] = dict(turn.timings)
+        snapshot = dict(turn.timings)
+        self._completed_turn_timings[turn.turn_no] = snapshot
+        record_completed_turn(turn.turn_no, snapshot)
 
         # Emit turn_summary
         await turn.emit("turn_summary", {

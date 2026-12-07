@@ -305,6 +305,8 @@ export interface TurnCancelledPayload {
   turn_no: number;
 }
 
+export interface ClearAudioPayload {}
+
 export interface TurnSummaryPayload {
   summary: TurnSummary;
 }
@@ -376,6 +378,7 @@ export const SERVER_EVENTS = new Set([
   "handoff_created",
   "turn_cancelled",
   "turn_end",
+  "clear_audio",
   "turn_summary",
   "conversation_snapshot",
   "error",

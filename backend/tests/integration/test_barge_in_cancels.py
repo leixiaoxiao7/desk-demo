@@ -60,11 +60,12 @@ def _start_turn_and_wait_thinking(websocket, text: str):
     assert msg["payload"]["phase"] == "thinking"
 
 
-def _interrupt_and_assert_cancelled(websocket, interrupt: dict):
+def _interrupt_and_assert_cancelled(websocket, interrupt: dict) -> list:
     """Send an interrupt event and verify the in-flight turn is cancelled.
 
     The cancelled turn's finally block emits turn_summary (flags contains
     "cancelled") and the idle state before the turn_cancelled ack.
+    barge_in also emits clear_audio before that finally block runs.
     """
     websocket.send_json(interrupt)
     seen = []
@@ -77,6 +78,7 @@ def _interrupt_and_assert_cancelled(websocket, interrupt: dict):
     summaries = [e for e in seen if e["type"] == "turn_summary"]
     assert summaries, f"cancelled turn did not emit turn_summary in {[e['type'] for e in seen]}"
     assert "cancelled" in summaries[0]["payload"]["summary"]["flags"]
+    return seen
 
 
 def _run_second_turn_and_assert_complete(websocket):
@@ -108,14 +110,22 @@ async def test_barge_in_cancels_current_turn(monkeypatch):
             # Start a text turn
             _start_turn_and_wait_thinking(websocket, "First message")
 
-            # Send barge_in while the turn is still thinking
-            _interrupt_and_assert_cancelled(websocket, {
+            # Send barge_in while the turn is still thinking.
+            # clear_audio must go out before cancellation finishes.
+            seen = _interrupt_and_assert_cancelled(websocket, {
                 "type": "barge_in",
                 "id": "test-barge",
                 "ts": 1234567890002,
                 "turn_no": 1,
                 "payload": {"turn_no": 1},
             })
+            types = [e["type"] for e in seen]
+            assert "clear_audio" in types
+            assert types.index("clear_audio") < types.index("turn_cancelled")
+            assert seen[types.index("clear_audio")]["payload"] == {}
+            summary = next(e for e in seen if e["type"] == "turn_summary")
+            server_ms = summary["payload"]["summary"]["timings"]["barge_in_server_ms"]
+            assert server_ms < 300
 
             # Session still works: a new turn completes normally.
             _run_second_turn_and_assert_complete(websocket)

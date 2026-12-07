@@ -37,6 +37,7 @@ import PatientView from "./views/PatientView.vue";
 import DeskView from "./views/DeskView.vue";
 import StaffView from "./views/StaffView.vue";
 import EvalView from "./views/EvalView.vue";
+import MetricsView from "./views/MetricsView.vue";
 
 const screens = [
   { hash: "/admin", label: "运营大盘" },
@@ -46,6 +47,7 @@ const screens = [
   { hash: "/desk", label: "语音通话" },
   { hash: "/staff", label: "员工总览" },
   { hash: "/eval", label: "评测" },
+  { hash: "/metrics", label: "延迟" },
 ] as const;
 
 const views: Record<string, Component> = {
@@ -56,6 +58,7 @@ const views: Record<string, Component> = {
   "/desk": DeskView,
   "/staff": StaffView,
   "/eval": EvalView,
+  "/metrics": MetricsView,
 };
 
 const currentHash = ref("/admin");

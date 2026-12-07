@@ -20,7 +20,27 @@ class AudioCapture {
   // VAD controller (enabled when server capability is on)
   private vadController: VadController | null = null;
   private vadEnabled = false;
-  private vadAutoSendScheduled = false;
+  // True only between speech_start and speech_end. The mic graph stays up
+  // in streamline mode so playback gating can hear the room without streaming
+  // every silence frame.
+  private uttering = false;
+  private playbackPlaying = false;
+  private playbackGap = false;
+  private interruptPlayback: (() => void) | null = null;
+  private bargeInStartTime: number | null = null;
+
+  /** Start the client-side barge-in clock, just before the event is sent. */
+  markBargeIn(): void {
+    this.bargeInStartTime = performance.now();
+  }
+
+  /** clear_audio arrived: the server has told us to drop playback. */
+  onClearAudio(): void {
+    if (this.bargeInStartTime == null) return;
+    const latency = performance.now() - this.bargeInStartTime;
+    console.log(`[Capture] Barge-in client latency: ${latency.toFixed(0)}ms`);
+    this.bargeInStartTime = null;
+  }
 
   get isRecording(): boolean {
     return this._isRecording;
@@ -95,35 +115,45 @@ class AudioCapture {
       console.log("[Capture] Starting in VAD mode (streamline)");
       // VAD mode: start capturing but wait for speech detection
       this._isRecording = true;
-      this.vadAutoSendScheduled = false;
+      this.uttering = false;
 
-      // Initialize VAD controller
-      this.vadController = new VadController({
-        onSpeechStart: (preRoll) => {
-          console.log("[Capture] VAD speech start");
-          // Send audio_start with pre-roll
-          const wsClient = getWSClient();
-          const preRollB64 = this.arrayBufferToBase64(preRoll);
-          wsClient.send("audio_start", {
-            format: "pcm16",
-            sample_rate: 16000,
-            pre_roll_b64: preRollB64,
-          });
+      const vadConfig = state.helloAck.vadConfig;
+      this.vadController = new VadController(
+        {
+          onSpeechStart: (preRoll) => {
+            console.log("[Capture] VAD speech start");
+            this.uttering = true;
+            this.seq = 0;
+            const wsClient = getWSClient();
+            const preRollB64 = this.arrayBufferToBase64(preRoll);
+            wsClient.send("audio_start", {
+              format: "pcm16",
+              sample_rate: 16000,
+              pre_roll_b64: preRollB64,
+            });
+          },
+          onSpeechEnd: () => {
+            console.log("[Capture] VAD speech end");
+            this.endUtterance();
+          },
+          onBargeIn: () => {
+            console.log("[Capture] VAD barge-in detected");
+            this.interruptPlayback?.();
+            this.markBargeIn();
+            const wsClient = getWSClient();
+            wsClient.send("barge_in", { turn_no: this.turnNo });
+            console.log(`[Capture] Sent barge_in for turn ${this.turnNo}`);
+          },
         },
-        onSpeechEnd: () => {
-          console.log("[Capture] VAD speech end");
-          // Auto-send audio_end after 700 ms silence
-          if (this._isRecording && !this.vadAutoSendScheduled) {
-            this.vadAutoSendScheduled = true;
-            this.stopRecording();
-          }
-        },
-        onBargeIn: () => {
-          console.log("[Capture] VAD barge-in detected");
-          const wsClient = getWSClient();
-          wsClient.send("barge_in", { turn_no: this.turnNo });
-        },
-      });
+        {
+          noiseFloorMultiplier: vadConfig?.noise_floor_multiplier,
+          playbackThresholdMultiplier: vadConfig?.playback_threshold_multiplier,
+          speechStartMs: vadConfig?.speech_start_ms,
+          speechEndMs: vadConfig?.speech_end_ms,
+          playbackDurationMs: vadConfig?.playback_duration_ms,
+        }
+      );
+      this.vadController.setPlaybackState(this.playbackPlaying, this.playbackGap);
     } else {
       console.log("[Capture] Starting in PTT mode (traditional)");
       this._isRecording = true;
@@ -144,14 +174,16 @@ class AudioCapture {
 
       const pcm16Buffer = event.data as ArrayBuffer;
 
-      // VAD mode: process frame through VAD
       if (this.vadEnabled && this.vadController) {
         this.vadController.processFrame(pcm16Buffer);
       }
 
-      // Always send frames to server (whether VAD or push-to-talk)
-      this.sendFrame(pcm16Buffer);
-      this.seq++;
+      // Push-to-talk streams the whole hold. Streamline streams only the
+      // utterance VAD has accepted, so speaker echo never becomes a turn.
+      if (!this.vadEnabled || this.uttering) {
+        this.sendFrame(pcm16Buffer);
+        this.seq++;
+      }
     };
 
     // Keep the graph pulled by the destination. A worklet with no path to
@@ -177,11 +209,14 @@ class AudioCapture {
     }
 
     this.stopRequested = false;
+    const wasUttering = this.uttering;
     this._isRecording = false;
+    this.uttering = false;
     this.teardownGraph();
 
-    const wsClient = getWSClient();
-    wsClient.send("audio_end", {});
+    if (!this.vadEnabled || wasUttering) {
+      getWSClient().send("audio_end", {});
+    }
 
     console.log(`[Capture] Recording stopped (${this.seq} frames sent)`);
   }
@@ -194,6 +229,7 @@ class AudioCapture {
 
     this.stopRequested = false;
     this._isRecording = false;
+    this.uttering = false;
     this.teardownGraph();
 
     // Reset VAD
@@ -251,12 +287,27 @@ class AudioCapture {
   }
 
   /**
-   * Update VAD playback state (called when assistant starts/stops speaking).
+   * Remember the latest playback gate even if the controller is created later.
+   * isGap is the silence between TTS sentences, not the last buffered chunk:
+   * that chunk is still coming out of the speaker.
    */
-  setPlaybackState(playing: boolean): void {
-    if (this.vadController) {
-      this.vadController.setPlaybackState(playing);
-    }
+  setPlaybackState(playing: boolean, isGap = false): void {
+    this.playbackPlaying = playing;
+    this.playbackGap = playing && isGap;
+    this.vadController?.setPlaybackState(playing, isGap);
+  }
+
+  /** Player registers this so a real interruption stops the speaker locally. */
+  setPlaybackInterrupt(handler: () => void): void {
+    this.interruptPlayback = handler;
+  }
+
+  private endUtterance(): void {
+    if (!this.uttering) return;
+    this.uttering = false;
+    this.vadController?.completeUtterance();
+    getWSClient().send("audio_end", {});
+    console.log("[Capture] Utterance ended; mic stays open");
   }
 }
 

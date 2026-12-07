@@ -177,6 +177,16 @@ let pendingFollowSid: string | null = null;
 
 const wsClient = new WSClient();
 
+const clearAudioHandlers = new Set<() => void>();
+
+/** Primary-session hook for clear_audio. Staff mirrors must not stop local playback. */
+export function onClearAudio(handler: () => void): () => void {
+  clearAudioHandlers.add(handler);
+  return () => {
+    clearAudioHandlers.delete(handler);
+  };
+}
+
 // Subscribe to WebSocket events
 wsClient.onJson((envelope: Envelope) => {
   if (!SERVER_EVENTS.has(envelope.type)) {
@@ -188,6 +198,10 @@ wsClient.onJson((envelope: Envelope) => {
 });
 
 function dispatchServerEvent(envelope: Envelope): void {
+  if (envelope.type === "clear_audio") {
+    console.log("[Session] Received clear_audio event");
+    for (const handler of clearAudioHandlers) handler();
+  }
   applyServerEvent(state, envelope);
   if (
     envelope.type === "session_ended" &&
@@ -401,6 +415,9 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       if (turn_no != null) {
         target.currentTurn.turnNo = turn_no;
       }
+      break;
+
+    case "clear_audio":
       break;
 
     case "turn_summary":
