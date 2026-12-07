@@ -304,6 +304,7 @@
     </div>
 
     <div v-if="toastMessage" class="demo-toast">{{ toastMessage }}</div>
+    <SpeakerWarning />
 
     <nav class="phone-tabbar">
       <button
@@ -338,6 +339,7 @@ import {
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
+import SpeakerWarning from "../components/SpeakerWarning.vue";
 import VoiceModeSwitch from "../components/VoiceModeSwitch.vue";
 import {
   cancelPatientAppointment,

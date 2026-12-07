@@ -156,6 +156,11 @@
             <span class="meta">自动滚动 · Turn {{ cur.currentTurn.turnNo || 0 }}</span>
           </div>
           <div v-if="cur.ended" class="session-ended-inline">会话已结束</div>
+          <div v-if="cur.speakerMismatch" class="speaker-mismatch-banner">
+            疑似换人 · 相似度 {{ (cur.speakerMismatch.similarity * 100).toFixed(1) }}%
+            · {{ speakerActionLabel(cur.speakerMismatch.action) }}
+            · 可接管对话
+          </div>
           <!-- 【会话数据】已接入 WebSocket -->
           <div class="messages" :key="selectedLiveSessionId ?? 'none'">
             <div
@@ -441,6 +446,12 @@ function liveStatusLabel(summary: LiveSessionSummary): string {
   if (summary.human_takeover) return "人工处理中";
   if (summary.has_pending) return "待确认";
   return "AI 接听中";
+}
+
+function speakerActionLabel(action: string): string {
+  if (action === "warn_user") return "已提示患者";
+  if (action === "block") return "已记录（未拦截）";
+  return "仅记录";
 }
 
 function liveStatusClass(summary: LiveSessionSummary): string {
@@ -1260,6 +1271,15 @@ onUnmounted(() => {
   background: #fff;
   color: #0f766e;
   border: 1px solid #0f766e;
+}
+
+.speaker-mismatch-banner {
+  margin: 0.75rem 1rem 0;
+  padding: 0.6rem 0.75rem;
+  background: #fef3c7;
+  color: #92400e;
+  border-radius: 8px;
+  font-size: 0.875rem;
 }
 
 .quick-actions h3 {

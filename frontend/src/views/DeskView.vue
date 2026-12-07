@@ -51,6 +51,7 @@
         </p>
 
         <HandoffBanner />
+        <SpeakerWarning />
         <SessionEndedBanner />
         <ActionCard />
         <ConversationPanel />
@@ -107,6 +108,7 @@ import TextInput from "../components/TextInput.vue";
 import MicButton from "../components/MicButton.vue";
 import ActionCard from "../components/ActionCard.vue";
 import HandoffBanner from "../components/HandoffBanner.vue";
+import SpeakerWarning from "../components/SpeakerWarning.vue";
 import SessionEndedBanner from "../components/SessionEndedBanner.vue";
 import SourcesPanel from "../components/SourcesPanel.vue";
 import MemoryPanel from "../components/MemoryPanel.vue";

@@ -19,6 +19,7 @@ import type {
   TurnSummary,
   Lang,
   LangMode,
+  SpeakerAction,
 } from "../protocol";
 import { SERVER_EVENTS } from "../protocol";
 
@@ -34,6 +35,12 @@ export interface Message {
   turnNo?: number | null; // -1 = optimistic human reply pending server ack
   /** Sender type: "ai" for AI agent, "human" for human receptionist, undefined for user/legacy */
   senderType?: "ai" | "human";
+}
+
+export interface SpeakerMismatch {
+  turnNo: number | null;
+  similarity: number;
+  action: SpeakerAction;
 }
 
 export interface SessionEndInfo {
@@ -106,6 +113,9 @@ export interface SessionState {
   // Handoff
   handoff: { handoffId: string; reason: string } | null;
 
+  // L4 speaker check. log_only records it; warn_user opens the confirm dialog.
+  speakerMismatch: SpeakerMismatch | null;
+
   // Errors
   lastError: { code: string; message: string; retryable: boolean; turnNo: number | null } | null;
 
@@ -141,6 +151,7 @@ export const createEmptySessionState = (): SessionState => ({
   },
   traces: [],
   handoff: null,
+  speakerMismatch: null,
   lastError: null,
   ended: null,
 });
@@ -241,6 +252,7 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
         vadConfig: (payload.vad_config as VadConfig | undefined) ?? null,
       };
       target.connected = true;
+      target.speakerMismatch = null;
       break;
     }
 
@@ -418,6 +430,15 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       break;
 
     case "clear_audio":
+      break;
+
+    case "speaker_mismatch":
+      target.speakerMismatch = {
+        turnNo: (payload.turn_no ?? turn_no) as number | null,
+        similarity: Number(payload.similarity),
+        action: payload.action as SpeakerAction,
+      };
+      console.warn("[Session] Speaker mismatch detected:", payload);
       break;
 
     case "turn_summary":
@@ -746,6 +767,24 @@ export function setHumanTakeoverOn(h: SessionHandle, enabled: boolean): void {
 
 export function setHumanTakeover(enabled: boolean): void {
   setHumanTakeoverOn({ state, client: wsClient }, enabled);
+}
+
+/** Hide the speaker notice without changing the reference voice. */
+export function dismissSpeakerMismatch(): void {
+  state.speakerMismatch = null;
+}
+
+/** Patient confirmed identity. The next clip becomes the new reference. */
+export function confirmSpeakerIdentity(): void {
+  state.speakerMismatch = null;
+  wsClient.send("reset_speaker_profile", {});
+}
+
+export function requestHandoff(
+  reason: "user_request" | "speaker_mismatch" | "repeated_failure",
+): void {
+  state.speakerMismatch = null;
+  wsClient.send("request_handoff", { reason });
 }
 
 export function resetCall(): void {

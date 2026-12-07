@@ -10,6 +10,11 @@ from typing import Any
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status
 
+from app.audio.speaker import (
+    blocks_turn,
+    build_mismatch_payload,
+    consume_speaker_audio,
+)
 from app.config import settings
 from app.deps import get_deps
 from app.protocol.errors import DomainError, ErrorCode
@@ -18,6 +23,7 @@ from app.protocol.frames import KIND_CLIENT_AUDIO, unpack_frame
 from app.runtime.latency import note_barge_in
 from app.runtime.outbox import Outbox
 from app.runtime.registry import SessionRegistry
+from app.providers.azure_speaker import extract_embedding
 from app.runtime.session import (
     SessionRuntime,
     SessionState,
@@ -266,6 +272,83 @@ async def _send_resume_views(
     })
 
 
+def _queue_speaker_check(
+    session: SessionRuntime,
+    incoming: bytes | None,
+    *,
+    flush: bool,
+) -> None:
+    """Embed accumulated PCM when the buffer is long enough. Never blocks the turn."""
+    if not settings.enable_speaker_recognition:
+        return
+    chunk = consume_speaker_audio(session.speaker_audio, incoming, flush=flush)
+    if chunk is None:
+        return
+    session.spawn_background(_check_speaker_identity(session, chunk))
+
+
+async def _check_speaker_identity(session: SessionRuntime, audio_pcm16: bytes) -> None:
+    """Compare this clip to the session reference and emit speaker_mismatch."""
+    try:
+        embedding = await extract_embedding(audio_pcm16)
+        profile = session.speaker_profile
+        if profile.reference_embedding is None:
+            profile.set_reference(embedding)
+            return
+
+        similarity = profile.check_similarity(embedding)
+        action = settings.speaker_action
+        payload = build_mismatch_payload(
+            similarity,
+            session.active_turn_no(),
+            settings.speaker_similarity_threshold,
+            action,
+        )
+        if payload is None:
+            return
+
+        logger.warning(
+            "[Speaker] Mismatch detected: similarity=%.3f, threshold=%.3f, action=%s",
+            similarity,
+            settings.speaker_similarity_threshold,
+            payload["action"],
+        )
+        if payload["action"] == "block" and not blocks_turn(payload["action"]):
+            logger.warning("[Speaker] action=block is log-only in P3; turn continues")
+        elif blocks_turn(payload["action"]):
+            await session.cancel_current_turn()
+        await session._emit("speaker_mismatch", payload, turn_no=payload["turn_no"])
+    except Exception as exc:
+        logger.error("[Speaker] Identity check failed: %s", exc)
+
+
+async def _request_handoff(session: SessionRuntime, reason: str) -> None:
+    """Record a staff handoff and mark the session as taken over."""
+    import secrets
+
+    from app.clock import now as clock_now
+
+    excerpts = {
+        "speaker_mismatch": "疑似换人，患者请求人工确认身份",
+        "user_request": "患者请求转人工",
+        "repeated_failure": "多次失败后请求转人工",
+    }
+    handoff_id = "HF" + "".join(str(secrets.randbelow(10)) for _ in range(6))
+    await session._deps.repo.insert_handoff(
+        handoff_id=handoff_id,
+        session_id=session.state.session_id,
+        reason=reason,
+        transcript_excerpt=excerpts.get(reason, reason),
+        created_at=clock_now().isoformat(),
+    )
+    session.set_human_takeover(True)
+    await session._emit(
+        "handoff_created",
+        {"handoff_id": handoff_id, "reason": reason},
+    )
+    logger.info("[Speaker] Handoff %s reason=%s", handoff_id, reason)
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(
     websocket: WebSocket,
@@ -334,7 +417,11 @@ async def websocket_endpoint(
                                     "Audio exceeds 30 second limit",
                                 )
                                 audio_buffer.clear()
+                                if session is not None:
+                                    session.speaker_audio.clear()
                                 is_recording = False
+                            elif session is not None:
+                                _queue_speaker_check(session, payload, flush=False)
                         elif not audio_seq_reported_error:
                             # Only report once per sequence
                             await send_error(
@@ -782,6 +869,7 @@ async def websocket_endpoint(
                         # Normal audio_start (no active turn cancelled)
                         last_barge_in_ts = None
                     audio_buffer.clear()
+                    session.speaker_audio.clear()
 
                     # VAD mode: extract pre-roll audio from payload
                     session.state.ingress_timings = {"speech_start": time.time()}
@@ -790,6 +878,7 @@ async def websocket_endpoint(
                         import base64
                         pre_roll_bytes = base64.b64decode(payload.pre_roll_b64)
                         audio_buffer.append(pre_roll_bytes)
+                        _queue_speaker_check(session, pre_roll_bytes, flush=False)
 
                     is_recording = True
                     audio_seq_reported_error = False
@@ -813,6 +902,7 @@ async def websocket_endpoint(
                                 f"post_barge_in={last_barge_in_ts is not None})"
                             )
                             audio_buffer.clear()
+                            session.speaker_audio.clear()
                             is_recording = False
                             last_barge_in_ts = None
                             # Return to idle without creating a turn
@@ -834,6 +924,7 @@ async def websocket_endpoint(
 
                         wav_bytes = wav_io.getvalue()
                         session.state.ingress_timings["speech_end"] = time.time()
+                        _queue_speaker_check(session, None, flush=True)
                         await session.start_turn(AudioInput(wav=wav_bytes))
 
                     audio_buffer.clear()
@@ -841,6 +932,7 @@ async def websocket_endpoint(
 
                 elif event_type == "audio_cancel":
                     audio_buffer.clear()
+                    session.speaker_audio.clear()
                     is_recording = False
 
                 elif event_type == "barge_in":
@@ -1134,6 +1226,14 @@ async def websocket_endpoint(
                         "turn_no": None,
                         "payload": {},
                     })
+
+                elif event_type == "reset_speaker_profile":
+                    session.speaker_audio.clear()
+                    session.speaker_profile.reset()
+                    logger.info("[Speaker] Profile reset by user request")
+
+                elif event_type == "request_handoff":
+                    await _request_handoff(session, payload.reason)
 
                 elif event_type == "human_takeover":
                     session.set_human_takeover(payload.enabled)

@@ -127,6 +127,18 @@ class EndSessionPayload(BaseModel):
     ended_by: Literal["patient", "staff"] = "patient"
 
 
+class ResetSpeakerProfilePayload(BaseModel):
+    """Patient confirmed they are still the same speaker."""
+
+    model_config = {"extra": "forbid"}
+
+
+class RequestHandoffPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    reason: Literal["user_request", "speaker_mismatch", "repeated_failure"]
+
+
 # ====================
 # Server Events
 # ====================
@@ -270,6 +282,16 @@ class ClearAudioPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
 
+class SpeakerMismatchPayload(BaseModel):
+    """L4 noticed a different voice. action=block does not stop the turn in P3."""
+
+    model_config = {"extra": "forbid"}
+
+    turn_no: int | None = None
+    similarity: float
+    action: Literal["log_only", "warn_user", "block"]
+
+
 class TurnSummaryPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -334,6 +356,8 @@ CLIENT_EVENTS = {
     "ping",
     "human_takeover",
     "end_session",
+    "reset_speaker_profile",
+    "request_handoff",
 }
 
 SERVER_EVENTS = {
@@ -355,6 +379,7 @@ SERVER_EVENTS = {
     "turn_cancelled",
     "turn_end",
     "clear_audio",
+    "speaker_mismatch",
     "turn_summary",
     "conversation_snapshot",
     "error",
@@ -379,6 +404,8 @@ PAYLOAD_MODELS = {
     "ping": PingPayload,
     "human_takeover": HumanTakeoverPayload,
     "end_session": EndSessionPayload,
+    "reset_speaker_profile": ResetSpeakerProfilePayload,
+    "request_handoff": RequestHandoffPayload,
     # Server
     "hello_ack": HelloAckPayload,
     "state": StatePayload,
@@ -398,6 +425,7 @@ PAYLOAD_MODELS = {
     "turn_cancelled": TurnCancelledPayload,
     "turn_end": TurnEndPayload,
     "clear_audio": ClearAudioPayload,
+    "speaker_mismatch": SpeakerMismatchPayload,
     "turn_summary": TurnSummaryPayload,
     "conversation_snapshot": ConversationSnapshotPayload,
     "error": ErrorPayload,

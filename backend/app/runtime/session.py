@@ -15,6 +15,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from app.audio.speaker import SpeakerProfile
 from app.protocol.events import Lang, LangMode
 from app.runtime.history import History
 from app.runtime.outbox import Outbox
@@ -98,6 +99,8 @@ class SessionRuntime:
 
         # Create turn pipeline with emit function, outbox, and spawn_background
         self.pipeline = TurnPipeline(self.state, self._emit, deps, history, outbox, self.spawn_background)
+        self.speaker_profile = SpeakerProfile()
+        self.speaker_audio = bytearray()
 
     async def _emit(
         self, event_type: str, payload: dict, turn_no: int | None = None

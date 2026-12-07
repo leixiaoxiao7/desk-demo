@@ -135,6 +135,8 @@ def test_client_events_set():
     assert "text_input" in CLIENT_EVENTS
     assert "action_confirm" in CLIENT_EVENTS
     assert "hello_ack" not in CLIENT_EVENTS  # server event
+    assert "reset_speaker_profile" in CLIENT_EVENTS
+    assert "request_handoff" in CLIENT_EVENTS
 
 
 def test_server_events_set():
@@ -142,6 +144,7 @@ def test_server_events_set():
     assert "hello_ack" in SERVER_EVENTS
     assert "assistant_sentence" in SERVER_EVENTS
     assert "clear_audio" in SERVER_EVENTS
+    assert "speaker_mismatch" in SERVER_EVENTS
     assert "error" in SERVER_EVENTS
     assert "hello" not in SERVER_EVENTS  # client event
 

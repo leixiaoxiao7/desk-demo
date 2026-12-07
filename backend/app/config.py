@@ -1,4 +1,6 @@
 """Application settings loaded from environment variables."""
+from typing import Literal
+
 from pydantic import Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -35,6 +37,15 @@ class Settings(BaseSettings):
         default=8.0, alias="PLAYBACK_THRESHOLD_MULTIPLIER"
     )
     barge_in_duration_ms: int = Field(default=300, alias="BARGE_IN_DURATION_MS")
+    enable_speaker_recognition: bool = Field(
+        default=False, alias="ENABLE_SPEAKER_RECOGNITION"
+    )
+    speaker_similarity_threshold: float = Field(
+        default=0.65, alias="SPEAKER_SIMILARITY_THRESHOLD"
+    )
+    speaker_action: Literal["log_only", "warn_user", "block"] = Field(
+        default="log_only", alias="SPEAKER_ACTION"
+    )
 
     # Mock provider settings
     mock_asr_text: str = Field(default="你好", alias="MOCK_ASR_TEXT")

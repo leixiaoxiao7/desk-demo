@@ -44,3 +44,11 @@
 `ENABLE_RESCHEDULE=false`（或 .env 保持关闭）。开启时 manage_appointment
 技能白名单含 find_available_slots，DemoMockLLM `_detect_skill` 会把取消
 类用例误判为 booking（mg-en-03/mg-zh-01 假失败）。
+
+## 声纹识别仍是 mock (2026-12-07)
+
+`ENABLE_SPEAKER_RECOGNITION` 打开后，`azure_speaker.extract_embedding` 仍返回
+固定的 512 维 mock 向量（`# TODO(simplified)`），不会请求 Azure Speaker
+Recognition。同一会话的相似度恒为 1，因此线上不会误报换人。相似度阈值
+（同一人 0.75–0.95、不同人 0.3–0.6）由单元测试里的合成向量覆盖。
+`SPEAKER_ACTION=block` 只记录，不取消当前轮次。

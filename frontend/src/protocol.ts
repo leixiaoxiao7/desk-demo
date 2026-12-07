@@ -340,6 +340,20 @@ export interface SessionEndedPayload {
   ended_at: string;
 }
 
+export type SpeakerAction = "log_only" | "warn_user" | "block";
+
+export interface ResetSpeakerProfilePayload {}
+
+export interface RequestHandoffPayload {
+  reason: "user_request" | "speaker_mismatch" | "repeated_failure";
+}
+
+export interface SpeakerMismatchPayload {
+  turn_no: number | null;
+  similarity: number;
+  action: SpeakerAction;
+}
+
 // ====================
 // Event type constants
 // ====================
@@ -358,6 +372,8 @@ export const CLIENT_EVENTS = new Set([
   "playback_done",
   "ping",
   "end_session",
+  "reset_speaker_profile",
+  "request_handoff",
 ]);
 
 export const SERVER_EVENTS = new Set([
@@ -379,6 +395,7 @@ export const SERVER_EVENTS = new Set([
   "turn_cancelled",
   "turn_end",
   "clear_audio",
+  "speaker_mismatch",
   "turn_summary",
   "conversation_snapshot",
   "error",
