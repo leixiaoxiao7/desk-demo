@@ -168,6 +168,49 @@ async def test_resume_restores_conversation():
 
 
 @pytest.mark.asyncio
+async def test_resume_replays_the_opening_greeting():
+    """The greeting is a real conversation message: reconnecting (view switch,
+    page refresh) restores with restored=true, which replays history from the
+    DB — the opener must still be there instead of a blank transcript."""
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws1:
+            ws1.send_json({
+                "type": "hello",
+                "id": "test-hello-1",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+            msg = ws1.receive_json()
+            session_id = msg["payload"]["session_id"]
+            ws1.receive_json()  # state
+            greeting = ws1.receive_json()  # greeting
+            assert greeting["type"] == "assistant_sentence"
+            greeting_text = greeting["payload"]["display_text"]
+
+        with client.websocket_connect("/ws") as ws2:
+            ws2.send_json({
+                "type": "hello",
+                "id": "test-hello-2",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": session_id,
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+            msg = ws2.receive_json()
+            assert msg["payload"]["restored"] is True
+            snapshot, _ = recv_until(ws2, "conversation_snapshot")
+            texts = [m["text"] for m in snapshot["payload"]["messages"]]
+            assert greeting_text in texts, texts
+
+
+@pytest.mark.asyncio
 async def test_session_resume_with_nonexistent_session_id():
     """Test that hello with nonexistent session_id creates new session."""
     with TestClient(app) as client:

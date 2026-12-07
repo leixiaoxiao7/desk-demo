@@ -221,6 +221,7 @@ async def _send_resume_views(
             "reply_lang": state.last_user_lang,
             "patient": patient_view,
             "pending": state.pending,
+            "voice_mode": state.voice_mode,
         },
     })
 
@@ -785,6 +786,7 @@ async def websocket_endpoint(
                         "reply_lang": state.last_user_lang,
                         "patient": _build_patient_view(state.patient),
                         "pending": None,
+                        "voice_mode": state.voice_mode,
                     },
                 })
 
@@ -804,6 +806,26 @@ async def websocket_endpoint(
                         "sender_type": "ai",
                     },
                 })
+
+                # Persist the greeting: resume replays the conversation from
+                # the database, so without this row the opener vanished on
+                # every view switch / reconnect.
+                from app import clock
+
+                try:
+                    await deps.session_repo.write_message(
+                        session.state.session_id,
+                        0,
+                        1,
+                        "assistant",
+                        "Hello! How can I help you today?",
+                        "en",
+                        [],
+                        clock.now().isoformat(),
+                        sender_type="ai",
+                    )
+                except Exception as e:
+                    logger.error(f"Failed to write greeting message: {e}", exc_info=True)
 
                 continue
 
@@ -833,6 +855,32 @@ async def websocket_endpoint(
                             "reply_lang": None,
                             "patient": _build_patient_view(session.state.patient),
                             "pending": session.state.pending,
+                            "voice_mode": session.state.voice_mode,
+                        },
+                    })
+
+                elif event_type == "set_voice_mode":
+                    # Participant-only: monitors are read-only observers, and a
+                    # remote flip could not open the patient's mic anyway
+                    # (browser gesture requirement).
+                    if is_monitor:
+                        await send_error(
+                            ErrorCode.BAD_EVENT, "Monitors cannot set voice mode"
+                        )
+                        continue
+                    session.state.voice_mode = payload.mode
+                    await session.outbox.send_json({
+                        "type": "state",
+                        "id": f"state_{time.time_ns()}",
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "phase": "idle",
+                            "lang_mode": session.state.lang_mode,
+                            "reply_lang": session.state.last_user_lang,
+                            "patient": _build_patient_view(session.state.patient),
+                            "pending": session.state.pending,
+                            "voice_mode": session.state.voice_mode,
                         },
                     })
 
@@ -1069,6 +1117,7 @@ async def websocket_endpoint(
                             "reply_lang": session.state.last_user_lang,
                             "patient": _build_patient_view(session.state.patient),
                             "pending": None,
+                            "voice_mode": session.state.voice_mode,
                         },
                     })
 
@@ -1124,6 +1173,7 @@ async def websocket_endpoint(
                             "reply_lang": session.state.last_user_lang,
                             "patient": _build_patient_view(session.state.patient),
                             "pending": None,
+                            "voice_mode": session.state.voice_mode,
                         },
                     })
 
