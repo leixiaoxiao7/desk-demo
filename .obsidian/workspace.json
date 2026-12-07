@@ -190,6 +190,8 @@
   },
   "active": "3b3aeb2c730f01e1",
   "lastOpenFiles": [
+    "docs/save/voice_continuous_plan.md",
+    "docs/save",
     "docs/voice_continuous_plan.md",
     "frontend/vite.config.ts.timestamp-1796609591902-8d5c2a2b3ff5c.mjs",
     "frontend/dist/assets/index-DzGnFy99.js",
@@ -201,7 +203,6 @@
     "backend/evalset/results/mock_1796606790216.json",
     "backend/tests/integration/__pycache__/test_confirm_flow.cpython-312-pytest-9.2.0.pyc",
     "backend/tests/integration/test_confirm_flow.py",
-    "frontend/vite.config.ts.timestamp-1796469671483-9441a4391b094.mjs",
     "docs/DEV_ASSESSMENT_24H.md",
     "docs/ui/README.md",
     "docs/ui/roles/patient.jpg",
