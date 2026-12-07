@@ -824,6 +824,54 @@ async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] |
     }
 
 
+async def _proxy_contacts(deps, patient_row: dict[str, Any]) -> list[dict[str, Any]]:
+    """People booked through this account who have no patient file of their own.
+
+    Union of confirmed family_members (source "family") and proxy names seen on
+    the account's booked appointments (source "appointment"); family rows win
+    on name collisions and the account holder's own name is excluded.
+    """
+    pid = patient_row["patient_id"]
+    contacts: list[dict[str, Any]] = []
+    seen: set[str] = set()
+
+    fam_rows = await deps.repo.execute(
+        "SELECT member_id, relation, name_zh, name_en FROM family_members"
+        " WHERE patient_id = ? ORDER BY created_at",
+        (pid,),
+        fetch_all=True,
+    )
+    for m in fam_rows:
+        name = m.get("name_zh") or m.get("name_en") or m["member_id"]
+        seen.add(name)
+        rel = m.get("relation") or "other"
+        contacts.append(
+            {"name": name, "relation_label": _RELATION_ZH.get(rel, rel), "source": "family"}
+        )
+
+    own_names = {n for n in (patient_row.get("name_zh"), patient_row.get("name_en")) if n}
+    apt_rows = await deps.repo.execute(
+        "SELECT DISTINCT patient_name, relation FROM appointments"
+        " WHERE patient_id = ? AND status = 'booked'",
+        (pid,),
+        fetch_all=True,
+    )
+    for a in apt_rows:
+        name = a.get("patient_name")
+        if not name or name in seen or name in own_names:
+            continue
+        seen.add(name)
+        rel = a.get("relation")
+        contacts.append(
+            {
+                "name": name,
+                "relation_label": _RELATION_ZH.get(rel, rel) if rel else None,
+                "source": "appointment",
+            }
+        )
+    return contacts
+
+
 async def _patient_preferences(deps, patient_id: str) -> list[str]:
     """Business-facing visit preferences / notes (plain text, no AI labels)."""
     prefs: list[str] = []
@@ -957,7 +1005,8 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
 
     Returns:
         {patients: [{patient_id, phone_last4, name_zh, name_en, preferred_call, lang_pref,
-                     family_count, appointment_count, created_at}]}
+                     family_count, appointment_count, created_at, household_summary?,
+                     proxy_contacts: [{name, relation_label?, source: family|appointment}]}]}
     """
     deps = get_deps()
 
@@ -989,6 +1038,7 @@ async def list_patients(q: str | None = None, limit: int = 100) -> dict[str, Any
                 item["household_summary"] = household["summary"]
             item.pop("reading_aliases", None)
             _annotate_phone(item)
+            item["proxy_contacts"] = await _proxy_contacts(deps, item)
             patients.append(item)
 
         return {"patients": patients, "total": len(patients)}

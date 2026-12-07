@@ -62,6 +62,22 @@
                 <span v-if="p.upcoming_count" class="mini-pill accent">预约 {{ p.upcoming_count }}</span>
               </span>
             </button>
+            <ul v-if="p.proxy_contacts?.length" class="proxy-list">
+              <li v-for="c in p.proxy_contacts" :key="c.source + ':' + c.name">
+                <button
+                  type="button"
+                  class="proxy-row"
+                  :title="`查看账户 ${p.patient_id} 档案`"
+                  @click="selectPatient(p.patient_id)"
+                >
+                  <span class="proxy-branch" aria-hidden="true">↳</span>
+                  <span class="proxy-name">{{ c.name }}</span>
+                  <span class="proxy-tag">
+                    {{ c.source === 'family' ? '家属' : '代约' }}<template v-if="c.relation_label"> · {{ c.relation_label }}</template>
+                  </span>
+                </button>
+              </li>
+            </ul>
           </li>
         </ul>
         <p v-else class="list-empty">暂无患者档案</p>
@@ -237,6 +253,11 @@ interface PatientListItem {
   upcoming_count: number;
   created_at: string;
   household_summary?: string;
+  proxy_contacts?: Array<{
+    name: string;
+    relation_label: string | null;
+    source: "family" | "appointment";
+  }>;
 }
 
 interface PatientDetail {
@@ -757,6 +778,46 @@ onMounted(async () => {
   font-size: 0.68rem;
   color: #2563eb;
   margin-top: 0.15rem;
+}
+
+.proxy-list {
+  list-style: none;
+  margin: -0.15rem 0 0.35rem;
+  padding: 0 0 0 1.9rem;
+}
+
+.proxy-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  padding: 0.28rem 0.55rem;
+  border: none;
+  border-radius: 0.45rem;
+  background: transparent;
+  cursor: pointer;
+  text-align: left;
+  font-size: 0.72rem;
+  color: #546e68;
+  transition: background 0.15s;
+}
+
+.proxy-row:hover {
+  background: #eef6f2;
+}
+
+.proxy-branch {
+  color: #94a3b8;
+}
+
+.proxy-name {
+  font-weight: 600;
+  color: #334155;
+}
+
+.proxy-tag {
+  font-size: 0.64rem;
+  color: #7c8f89;
 }
 
 .pref-list {

@@ -350,7 +350,9 @@ def resolve_booking_party(
                 ErrorCode.TOOL_ARGS_INVALID,
                 "phone is required when for_whom is other; ask the caller for a contact number",
             )
-        return patient_name, phone, None
+        # Keep a stated relation (Literal-validated upstream) so the confirm
+        # path can record the proxy relative in family_members.
+        return patient_name, phone, relation
 
     if patient is None:
         raise DomainError(
@@ -1099,8 +1101,9 @@ class ToolRegistry:
             "start": slot_start,
             "patient_name": patient_name,
             "phone": phone,
+            "for_whom": for_whom,
             "patient_id": patient_id,
-            "relation": relation if for_whom == "family" else None,
+            "relation": relation if for_whom in ("family", "other") else "self",
         }
 
         # Build ActionView

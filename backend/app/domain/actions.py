@@ -18,6 +18,10 @@ ActionStatus = Literal["pending", "executed", "cancelled", "expired", "failed"]
 
 ACTION_TTL_S = 300  # 5 minutes
 
+# Kept in sync with app.memory.profile_store.Relation; importing it here would
+# invert the domain -> memory layering.
+_PROXY_RELATIONS = frozenset({"mother", "father", "son", "daughter", "spouse", "sibling", "other"})
+
 
 class SessionContext(Protocol):
     """Minimal session interface needed by ActionService."""
@@ -337,6 +341,31 @@ class ActionService:
         if (doctor_id, start) in booked_set:
             raise DomainError(ErrorCode.SLOT_TAKEN, f"Slot {doctor_id} at {start} is now taken")
 
+        # Best-effort: record proxy-booked relatives in the account's family
+        # profile (§8.2 dedupe) so the staff relationship graph and family
+        # facts reflect them. The booking is authoritative — a sync failure
+        # must never fail it.
+        relation = payload.get("relation")
+        if relation != "self" and relation not in _PROXY_RELATIONS:
+            relation = None
+        if (
+            payload.get("for_whom", "self") != "self"
+            and payload.get("patient_id")
+            and payload.get("patient_name")
+        ):
+            try:
+                relation = (
+                    await self._sync_proxy_family(
+                        str(payload["patient_id"]),
+                        str(payload["patient_name"]),
+                        relation or "other",
+                        now_dt,
+                    )
+                    or relation
+                )
+            except Exception:
+                pass  # family sync is opportunistic; booking must succeed
+
         # Generate ref
         ref = f"{secrets.randbelow(1_000_000):06d}"
 
@@ -350,7 +379,7 @@ class ActionService:
             patient_name=payload["patient_name"],
             phone=payload["phone"],
             patient_id=payload.get("patient_id"),
-            relation=payload.get("relation"),
+            relation=relation,
             status="booked",
             created_by="assistant",
             created_at=now_dt.isoformat(),
@@ -655,6 +684,73 @@ class ActionService:
         else:
             num = 2  # Start from F0002 (F0001 is seed)
         return f"F{num:04d}"
+
+    async def _sync_proxy_family(
+        self, patient_id: str, name: str, relation: str, now_dt: datetime
+    ) -> str | None:
+        """Best-effort upsert of a proxy-booked relative into family_members.
+
+        Dedupe follows §8.2: mother/father/spouse match by relation (one row
+        each; re-saving overwrites the name), other relations match by exact
+        name. The caller's booking-card confirmation counts as proxy
+        authorization, so proxy_confirmed_at is set on new rows. Returns the
+        stored member's relation so the appointment can inherit it.
+        """
+        is_parent_spouse = relation in ("mother", "father", "spouse")
+        if is_parent_spouse:
+            row = await self.repo.execute(
+                "SELECT member_id, relation FROM family_members WHERE patient_id = ? AND relation = ?",
+                (patient_id, relation),
+                fetch_one=True,
+            )
+        else:
+            row = await self.repo.execute(
+                "SELECT member_id, relation FROM family_members WHERE patient_id = ?"
+                " AND (name_zh = ? OR name_en = ?)",
+                (patient_id, name, name),
+                fetch_one=True,
+            )
+
+        now_iso = now_dt.isoformat()
+        # Names containing CJK go to name_zh, anything else to name_en.
+        is_zh = any("一" <= ch <= "鿿" for ch in name)
+        if row:
+            if is_parent_spouse:
+                await self.repo.execute(
+                    """UPDATE family_members
+                       SET name_zh = ?, name_en = ?,
+                           proxy_confirmed_at = COALESCE(proxy_confirmed_at, ?),
+                           updated_at = ?
+                       WHERE member_id = ?""",
+                    (name if is_zh else None, None if is_zh else name, now_iso, now_iso, row["member_id"]),
+                )
+            else:
+                await self.repo.execute(
+                    "UPDATE family_members"
+                    " SET proxy_confirmed_at = COALESCE(proxy_confirmed_at, ?), updated_at = ?"
+                    " WHERE member_id = ?",
+                    (now_iso, now_iso, row["member_id"]),
+                )
+            return str(row["relation"])
+
+        member_id = await self._generate_family_member_id()
+        await self.repo.execute(
+            """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                           spelling_note, reading_aliases, needs_name_review,
+                                           proxy_confirmed_at, created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, NULL, '{}', 0, ?, ?, ?)""",
+            (
+                member_id,
+                patient_id,
+                relation,
+                name if is_zh else None,
+                None if is_zh else name,
+                now_iso,
+                now_iso,
+                now_iso,
+            ),
+        )
+        return relation
 
     async def _get_patient_phone(self, patient_id: str) -> str | None:
         """Get patient phone number."""
