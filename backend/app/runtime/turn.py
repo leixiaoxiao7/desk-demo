@@ -21,7 +21,14 @@ from app.protocol.errors import DomainError, ProviderError
 from app.protocol.views import profile_view_from_context
 from app.voice.asr_lang import choose_asr_lang
 from app.voice.hints import build_hints
-from app.voice.language import correct_asr_lang, decide_langs, detect_lang, is_short
+from app.voice.language import (
+    correct_asr_lang,
+    decide_langs,
+    detect_confirmation,
+    detect_lang,
+    detect_switch_request,
+    is_short,
+)
 from app.voice.normalize import normalize_transcript
 from app.voice.script import transcript_display_text
 from app.voice.speech import SpeechOutput
@@ -39,6 +46,71 @@ _BLANK_TRANSCRIPT_CHARS = " 。，,.!?！？"
 def is_blank_transcript(text: str) -> bool:
     """True when a transcript carries no words at all."""
     return not text.strip().strip(_BLANK_TRANSCRIPT_CHARS)
+
+
+# Map confirm() DomainError codes to the template the caller should hear.
+ACTION_ERROR_TEMPLATES = {
+    "SLOT_TAKEN": "result_failed_slot_taken",
+    "CANCEL_TOO_LATE": "result_failed_too_late",
+    "ACTION_EXPIRED": "action_expired",
+}
+
+
+def _split_start(start: str) -> tuple[str, str]:
+    """Split an ISO slot start into (date, HH:MM) for result templates."""
+    if "T" not in start:
+        return start, ""
+    date_part, time_part = start.split("T", 1)
+    return date_part, time_part[:5]
+
+
+def _clinic_display_name(clinic_data: dict, section: str, entry_id: str | None, lang: str) -> str:
+    """Look up a clinic entry's (doctor/branch/service) display name."""
+    for entry in clinic_data.get(section, []):
+        if entry.get("id") == entry_id:
+            names = entry.get("name", {})
+            return names.get(lang) or names.get("yue") or names.get("en") or (entry_id or "")
+    return entry_id or ""
+
+
+def build_action_result_speech(pending, lang: str, clinic_data: dict) -> tuple[str, dict]:
+    """Choose the result_* template and vars for an executed pending action.
+
+    Shared by the in-turn confirm fast path and the WS action_confirm
+    handler (§12.2: after action_result, play the result template).
+    """
+    payload = pending.payload
+    kind = pending.kind
+    if kind == "book":
+        # _execute_book appends the reference as the last view line.
+        ref = next(
+            (line.value for line in pending.view.lines if line.label == "Reference"),
+            "",
+        )
+        date_str, time_str = _split_start(payload.get("start", ""))
+        return "result_booked", {
+            "ref": ref,
+            "date": date_str,
+            "time": time_str,
+            "doctor_name": _clinic_display_name(clinic_data, "doctors", payload.get("doctor_id"), lang),
+            "branch_name": _clinic_display_name(clinic_data, "branches", payload.get("branch_id"), lang),
+        }
+    if kind == "reschedule":
+        date_str, time_str = _split_start(payload.get("start", ""))
+        return "result_rescheduled", {
+            "ref": payload.get("ref", ""),
+            "date": date_str,
+            "time": time_str,
+            "doctor_name": _clinic_display_name(clinic_data, "doctors", payload.get("doctor_id"), lang),
+            "branch_name": _clinic_display_name(clinic_data, "branches", payload.get("branch_id"), lang),
+        }
+    if kind == "cancel":
+        return "result_cancelled", {"ref": payload.get("ref", "")}
+    if kind == "profile_update":
+        return "result_profile_saved", {
+            "preferred_call": payload.get("preferred_call") or payload.get("name") or "",
+        }
+    return "result_forgotten", {}
 
 
 class _NoVocabClinic:
@@ -260,11 +332,14 @@ class TurnPipeline:
 
         try:
             async with asyncio.TaskGroup() as tg:
-                # Determine fallback reply language
+                # Determine fallback reply language. The caller's explicit
+                # language request (requested_lang) outranks the per-turn
+                # last_user_lang, mirroring decide_langs' sticky override.
                 fallback_lang = (
                     self.session.lang_mode
                     if self.session.lang_mode != "auto"
-                    else self.session.last_user_lang
+                    else self.session.requested_lang
+                    or self.session.last_user_lang
                     or (self.session.patient.lang_pref if self.session.patient else None)
                     or "yue"
                 )
@@ -395,12 +470,19 @@ class TurnPipeline:
                     return
 
                 # Phase 2: Language detection
+                # An explicit switch request ("您说普通话吗") sticks for the
+                # rest of the session; without this the next per-turn
+                # detection silently reverts to the profile language.
+                requested = detect_switch_request(text)
+                if requested is not None:
+                    self.session.requested_lang = requested
                 user_lang, reply_lang, conflict = decide_langs(
                     self.session.lang_mode,
                     asr_reported,
                     text,
                     self.session.last_user_lang,
                     self.session.patient.lang_pref if self.session.patient else None,
+                    sticky_lang=self.session.requested_lang,
                 )
 
                 turn.user_text = text
@@ -428,6 +510,34 @@ class TurnPipeline:
                     self._spawn_background_fn(
                         self._write_user_message(turn, text, user_lang)
                     )
+
+                # Fast path: resolve a pending confirmation card from the
+                # caller's spoken/typed answer. The readback says "press
+                # Confirm", but a voice caller answers in words ("确认"/"好").
+                # Without this the text goes to the LLM, which claims the
+                # booking is done while no action ever executes.
+                if not self.session.human_takeover:
+                    confirmation = detect_confirmation(text)
+                    if confirmation is not None:
+                        pending = self.deps.action_service.get_pending(
+                            self.session.session_id
+                        )
+                        if pending is not None and pending.status == "pending":
+                            if confirmation == "confirm":
+                                await self._confirm_pending_action(turn, pending)
+                            else:
+                                await self._cancel_pending_action(turn, pending)
+                            await speech.finish()
+                            return
+                        if pending is not None and pending.status == "expired":
+                            # Tell the caller once, then drop the stale action
+                            # so a later "好" doesn't repeat the message.
+                            self.deps.action_service.discard(
+                                self.session.session_id
+                            )
+                            await speech.say_template("action_expired")
+                            await speech.finish()
+                            return
 
                 # Phase 3: Safety guard
                 await self.emit("state", self._build_state("thinking"))
@@ -530,6 +640,102 @@ class TurnPipeline:
             final = await run_without_langgraph(initial, config)
 
         return final
+
+    async def _confirm_pending_action(self, turn: TurnContext, pending) -> None:
+        """Execute a pending action the caller just confirmed in words.
+
+        Emits action_result (protocol shape) and speaks the result template;
+        DomainError outcomes (slot taken, expired, …) speak their own
+        template instead of crashing the turn.
+        """
+        try:
+            result = await self.deps.action_service.confirm(
+                self.session,
+                pending.action_id,
+                pending.version,
+                pending.payload_hash,
+            )
+        except DomainError as e:
+            await turn.emit("action_result", {
+                "action_id": pending.action_id,
+                "version": pending.version,
+                "kind": pending.kind,
+                "ok": False,
+                "view": None,
+                "error_code": e.code,
+            })
+            template = ACTION_ERROR_TEMPLATES.get(e.code, "error_generic")
+            await turn.speech.say_template(template)
+            return
+
+        self.session.pending = None
+        await turn.emit("action_result", {
+            "action_id": pending.action_id,
+            "version": pending.version,
+            "kind": pending.kind,
+            "ok": True,
+            "view": result.get("view"),
+            "error_code": None,
+        })
+        template, vars_dict = build_action_result_speech(
+            pending, turn.reply_lang, getattr(self.deps, "clinic_data", None) or {}
+        )
+        await turn.speech.say_template(template, vars_dict, vars_dict)
+
+    async def _cancel_pending_action(self, turn: TurnContext, pending) -> None:
+        """Cancel a pending action the caller just rejected in words."""
+        try:
+            await self.deps.action_service.cancel(self.session, pending.action_id)
+        except DomainError:
+            await turn.speech.say_template("error_generic")
+            return
+        self.session.pending = None
+        await turn.emit("action_updated", {
+            "action_id": pending.action_id,
+            "status": "cancelled",
+        })
+        await turn.speech.say_template("action_cancelled_by_user")
+
+    async def run_system_turn(self, template_key: str, vars_dict: dict, lang: str) -> None:
+        """Play a result template as its own turn (§12.2 action_confirm/cancel).
+
+        The action_confirm/action_cancel WS events arrive between turns, so
+        there is no live SpeechOutput to speak through; this creates one.
+        """
+        self.turn_no += 1
+        turn = TurnContext(
+            turn_id=f"sys_{uuid.uuid4().hex[:12]}",
+            turn_no=self.turn_no,
+            session=self.session,
+            user_text="",
+            user_lang=lang,
+            reply_lang=lang,
+            now=clock.now(),
+            emit_fn=self.emit,
+        )
+        turn.trace = Trace(
+            turn_id=turn.turn_id,
+            session_id=self.session.session_id,
+            turn_no=self.turn_no,
+            input_mode="text",
+        )
+
+        speech_deps = _SpeechDeps(
+            self.deps,
+            _SpeechOutbox(self.emit, self._send_bytes, self._build_state),
+        )
+
+        async def write_msg(seq, text, msg_lang, labels, sender_type="ai"):
+            await self._write_assistant_message(turn, seq, text, msg_lang, labels, sender_type)
+
+        speech = SpeechOutput(turn, speech_deps, lang, write_msg, self.session.human_takeover)
+        try:
+            async with asyncio.TaskGroup() as tg:
+                tg.create_task(speech.worker())
+                await speech.say_template(template_key, vars_dict, vars_dict)
+                await speech.finish()
+        except Exception:
+            logger.exception("System turn playback failed")
 
     async def _handle_errors(self, turn: TurnContext, eg: BaseExceptionGroup):
         """Handle expected errors (ProviderError, DomainError)."""

@@ -12,7 +12,7 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Query, status
 
 from app.config import settings
 from app.deps import get_deps
-from app.protocol.errors import ErrorCode
+from app.protocol.errors import DomainError, ErrorCode
 from app.protocol.events import CLIENT_EVENTS, PAYLOAD_MODELS, Envelope
 from app.protocol.frames import KIND_CLIENT_AUDIO, unpack_frame
 from app.runtime.outbox import Outbox
@@ -23,7 +23,7 @@ from app.runtime.session import (
     TextInput,
     generate_session_id,
 )
-from app.runtime.turn import AudioInput
+from app.runtime.turn import ACTION_ERROR_TEMPLATES, AudioInput, build_action_result_speech
 
 logger = logging.getLogger(__name__)
 
@@ -840,36 +840,23 @@ async def websocket_endpoint(
 
                     # Confirm action
                     deps = get_deps()
+                    # Capture the pending action before confirm() executes it;
+                    # its payload/view feed the result template vars.
+                    pending = deps.action_service.get_pending(session.state.session_id)
+                    reply_lang = (
+                        session.state.requested_lang
+                        or session.state.last_user_lang
+                        or "yue"
+                    )
                     try:
                         result = await deps.action_service.confirm(
-                            session_id=session.state.session_id,
-                            action_id=payload.action_id,
+                            session.state,
+                            payload.action_id,
+                            payload.version,
+                            payload.payload_hash,
                         )
-
-                        # Update session pending
-                        session.state.pending = None
-
-                        # Refresh cached profile after family/self updates so the
-                        # UI and the next booking turn see the new family member.
-                        if (
-                            result.get("ok")
-                            and session.state.patient_id
-                            and result.get("kind") == "profile_update"
-                        ):
-                            try:
-                                ctx = await deps.profile_store.get_context(
-                                    session.state.patient_id
-                                )
-                                if ctx:
-                                    session.state.patient = ctx
-                                await _send_patient_views(session.outbox, session.state, deps)
-                            except Exception:
-                                logger.warning(
-                                    "Failed to refresh patient after profile confirm",
-                                    exc_info=True,
-                                )
-
-                        # Emit action_result
+                    except DomainError as e:
+                        logger.info(f"Action confirm rejected: {e.code}")
                         await session.outbox.send_json({
                             "type": "action_result",
                             "id": envelope.id,
@@ -877,32 +864,86 @@ async def websocket_endpoint(
                             "turn_no": None,
                             "payload": {
                                 "action_id": payload.action_id,
-                                "ok": True,
-                                "result": result,
+                                "version": payload.version,
+                                "kind": pending.kind if pending else None,
+                                "ok": False,
+                                "view": None,
+                                "error_code": e.code,
                             },
                         })
-
-                        # Update state
-                        await session.outbox.send_json({
-                            "type": "state",
-                            "id": f"state_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "phase": "idle",
-                                "lang_mode": session.state.lang_mode,
-                                "reply_lang": session.state.last_user_lang,
-                                "patient": _build_patient_view(session.state.patient),
-                                "pending": None,
-                            },
-                        })
-
-                        # Play result template via system turn (simplified)
-                        # Full implementation would use TurnPipeline.run_system_turn
-
+                        await session.pipeline.run_system_turn(
+                            ACTION_ERROR_TEMPLATES.get(e.code, "error_generic"),
+                            {},
+                            reply_lang,
+                        )
+                        continue
                     except Exception as e:
                         logger.exception(f"Action confirm failed: {e}")
                         await send_error("ACTION_FAILED", str(e))
+                        continue
+
+                    # Update session pending
+                    session.state.pending = None
+
+                    # Refresh cached profile after family/self updates so the
+                    # UI and the next booking turn see the new family member.
+                    if (
+                        result.get("ok")
+                        and session.state.patient_id
+                        and result.get("kind") == "profile_update"
+                    ):
+                        try:
+                            ctx = await deps.profile_store.get_context(
+                                session.state.patient_id
+                            )
+                            if ctx:
+                                session.state.patient = ctx
+                            await _send_patient_views(session.outbox, session.state, deps)
+                        except Exception:
+                            logger.warning(
+                                "Failed to refresh patient after profile confirm",
+                                exc_info=True,
+                            )
+
+                    # Emit action_result (protocol shape: §6.2 ActionResultPayload)
+                    await session.outbox.send_json({
+                        "type": "action_result",
+                        "id": envelope.id,
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "action_id": payload.action_id,
+                            "version": payload.version,
+                            "kind": result.get("kind"),
+                            "ok": True,
+                            "view": result.get("view"),
+                            "error_code": None,
+                        },
+                    })
+
+                    # Update state
+                    await session.outbox.send_json({
+                        "type": "state",
+                        "id": f"state_{time.time_ns()}",
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "phase": "idle",
+                            "lang_mode": session.state.lang_mode,
+                            "reply_lang": session.state.last_user_lang,
+                            "patient": _build_patient_view(session.state.patient),
+                            "pending": None,
+                        },
+                    })
+
+                    # Play result template via system turn (§12.2)
+                    if pending is not None:
+                        template_key, vars_dict = build_action_result_speech(
+                            pending, reply_lang, deps.clinic_data or {}
+                        )
+                        await session.pipeline.run_system_turn(
+                            template_key, vars_dict, reply_lang
+                        )
 
                 elif event_type == "action_cancel":
                     # Cancel current turn
@@ -912,43 +953,53 @@ async def websocket_endpoint(
                     deps = get_deps()
                     try:
                         await deps.action_service.cancel(
-                            session_id=session.state.session_id,
-                            action_id=payload.action_id,
+                            session.state,
+                            payload.action_id,
                         )
-
-                        # Update session pending
-                        session.state.pending = None
-
-                        # Emit action_updated
-                        await session.outbox.send_json({
-                            "type": "action_updated",
-                            "id": envelope.id,
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "action_id": payload.action_id,
-                                "status": "cancelled",
-                            },
-                        })
-
-                        # Update state
-                        await session.outbox.send_json({
-                            "type": "state",
-                            "id": f"state_{time.time_ns()}",
-                            "ts": int(time.time() * 1000),
-                            "turn_no": None,
-                            "payload": {
-                                "phase": "idle",
-                                "lang_mode": session.state.lang_mode,
-                                "reply_lang": session.state.last_user_lang,
-                                "patient": _build_patient_view(session.state.patient),
-                                "pending": None,
-                            },
-                        })
-
                     except Exception as e:
                         logger.exception(f"Action cancel failed: {e}")
                         await send_error("ACTION_FAILED", str(e))
+                        continue
+
+                    # Update session pending
+                    session.state.pending = None
+
+                    # Emit action_updated
+                    await session.outbox.send_json({
+                        "type": "action_updated",
+                        "id": envelope.id,
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "action_id": payload.action_id,
+                            "status": "cancelled",
+                        },
+                    })
+
+                    # Update state
+                    await session.outbox.send_json({
+                        "type": "state",
+                        "id": f"state_{time.time_ns()}",
+                        "ts": int(time.time() * 1000),
+                        "turn_no": None,
+                        "payload": {
+                            "phase": "idle",
+                            "lang_mode": session.state.lang_mode,
+                            "reply_lang": session.state.last_user_lang,
+                            "patient": _build_patient_view(session.state.patient),
+                            "pending": None,
+                        },
+                    })
+
+                    # Play the cancellation template via system turn (§12.2)
+                    reply_lang = (
+                        session.state.requested_lang
+                        or session.state.last_user_lang
+                        or "yue"
+                    )
+                    await session.pipeline.run_system_turn(
+                        "action_cancelled_by_user", {}, reply_lang
+                    )
 
                 elif event_type == "memory_delete":
                     # Direct delete from the MemoryPanel. item_id uses the same

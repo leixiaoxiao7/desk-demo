@@ -6,6 +6,7 @@ See TECH_PLAN §6.5.
 from __future__ import annotations
 
 import re
+from typing import Literal
 
 from app.protocol.events import Lang, LangMode
 
@@ -231,12 +232,53 @@ def detect_switch_request(text: str) -> Lang | None:
     return None
 
 
+# ====================
+# Spoken/typed action confirmation
+# ====================
+
+# The readback card says "press Confirm", but a voice caller answers in
+# words. These phrases resolve a pending action without involving the LLM
+# (which would otherwise claim the booking is done while nothing executes).
+_CONFIRM_PHRASES = frozenset({
+    "確認", "确认", "好", "好啊", "好的", "可以", "行", "冇問題", "冇问题",
+    "沒問題", "没问题", "是", "是的", "係", "對", "对", "嗯",
+    "ok", "okay", "yes", "yeah", "yep", "confirm", "sure",
+})
+_CANCEL_PHRASES = frozenset({
+    "取消", "算了", "罷了", "罢了", "唔要", "不要", "不用", "唔使", "先唔要",
+    "先不要", "唔住了", "cancel", "no", "nope",
+})
+# Sentence-final particles that do not change the answer ("好呀" → "好").
+# 嗎/吗/呢 are deliberately excluded: "可以嗎？" is a question, not a yes.
+_CONFIRM_PARTICLES = "呀啊啦嘞喎吧咯噃"
+
+
+def detect_confirmation(text: str) -> Literal["confirm", "cancel"] | None:
+    """Detect a spoken/typed answer to a pending confirmation card.
+
+    Returns "confirm", "cancel", or None. Exact match only (after stripping
+    punctuation and trailing particles), so requests that merely contain
+    these words ("帮我确认一下时段", "確認醫生名先") never trigger it.
+    """
+    t = text.strip().strip(" 。，,.!?！？~～").casefold()
+    while t and t[-1] in _CONFIRM_PARTICLES:
+        t = t[:-1]
+    if not t or len(t) > 8:
+        return None
+    if t in _CONFIRM_PHRASES:
+        return "confirm"
+    if t in _CANCEL_PHRASES:
+        return "cancel"
+    return None
+
+
 def decide_langs(
     lang_mode: LangMode,
     asr_reported: Lang | None,
     text: str,
     prev_reply: Lang | None,
     lang_pref: Lang | None,
+    sticky_lang: Lang | None = None,
 ) -> tuple[Lang, Lang, bool]:
     """Determine user language and reply language with stickiness.
 
@@ -246,6 +288,9 @@ def decide_langs(
         text: Transcript text
         prev_reply: Reply language used in previous turn (for stickiness)
         lang_pref: Confirmed profile language preference
+        sticky_lang: Language the caller explicitly asked for earlier in this
+            session (via detect_switch_request). Forces reply_lang until
+            another explicit switch request replaces it.
 
     Returns:
         (user_lang, reply_lang, conflict)
@@ -303,14 +348,17 @@ def decide_langs(
         # Switching an established Mandarin/Cantonese conversation needs
         # positive evidence for the new dialect, not just Traditional script.
         spoken = correct_asr_lang(spoken, text, prev_reply) or spoken
-        if is_short(text) and prev_reply:
-            return spoken, prev_reply, conflict
-        return spoken, spoken, conflict
+        reply = prev_reply if (is_short(text) and prev_reply) else spoken
+        # The caller's earlier explicit language request outranks per-turn
+        # detection; only another explicit request (handled above) changes it.
+        if sticky_lang is not None:
+            reply = sticky_lang
+        return spoken, reply, conflict
 
     user = heuristic or prev_reply or lang_pref or "yue"
 
     # Short utterances: keep previous reply language (stickiness)
-    if is_short(text) and prev_reply:
-        return user, prev_reply, conflict
-
-    return user, user, conflict
+    reply = prev_reply if (is_short(text) and prev_reply) else user
+    if sticky_lang is not None:
+        reply = sticky_lang
+    return user, reply, conflict
