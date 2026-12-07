@@ -31,19 +31,29 @@ function toggleMode() {
 
 <style scoped>
 .voice-mode-switch {
-  padding: 12px 24px;
-  background: #3b82f6;
-  color: white;
-  border: none;
-  border-radius: 8px;
-  cursor: pointer;
-  font-size: 16px;
-  margin: 16px 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
   width: 100%;
-  max-width: 360px;
+  padding: 11px 16px;
+  background: #ffffff;
+  color: #0f766e;
+  border: 1px solid #bfdcd6;
+  border-radius: 12px;
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(23, 75, 67, 0.06);
+  transition: background 0.15s ease, border-color 0.15s ease;
 }
 
 .voice-mode-switch:hover {
-  background: #2563eb;
+  background: #eef7f5;
+  border-color: #0f766e;
+}
+
+.voice-mode-switch:active {
+  transform: scale(0.99);
 }
 </style>

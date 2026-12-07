@@ -38,7 +38,7 @@
         </div>
       </div>
 
-      <div v-else-if="upcoming" class="vd-card appt appt-wrap">
+      <div v-else-if="upcoming" class="vd-card appt appt-wrap has-badge">
         <DemoBadge />
         <div class="appt-tag">最近预约</div>
         <div class="appt-main">
@@ -74,21 +74,30 @@
       </template>
 
       <div v-else-if="state.voiceMode === 'streamline'" class="streamline-panel vd-card">
-        <h3>连续对话模式（开发中）</h3>
-        <p class="hint-sub">自动拾音，无需按键；助理说完后会自动重新监听。</p>
+        <div class="streamline-icon">🎙️</div>
+        <div class="streamline-text">
+          <h3>连续对话模式 <span class="vd-pill warn">开发中</span></h3>
+          <p class="hint-sub">自动拾音，无需按键；助理说完后会自动重新监听。</p>
+        </div>
       </div>
 
       <div class="conversation-card">
         <div class="card-header">
           <span class="title">当前对话</span>
           <div class="header-right">
+            <span class="status"><span class="dot online"></span> AI 在线</span>
             <button
               class="new-session-btn"
               type="button"
               :disabled="!state.connected || !!state.ended"
               @click="onNewSession"
             >新会话</button>
-            <span class="status"><span class="dot online"></span> AI 在线</span>
+            <button
+              class="new-session-btn end"
+              type="button"
+              :disabled="!state.connected || !!state.ended"
+              @click="onEndSession"
+            >结束会话</button>
           </div>
         </div>
         <div class="messages">
@@ -108,15 +117,6 @@
             </div>
             <span class="text">正在播放</span>
           </div>
-        </div>
-
-        <div class="session-actions">
-          <button
-            class="new-session-btn end"
-            type="button"
-            :disabled="!state.connected || !!state.ended"
-            @click="onEndSession"
-          >结束会话</button>
         </div>
 
         <!-- Text Input -->
@@ -705,7 +705,7 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 1.375rem 1.375rem 0.5rem;
+  padding: 1.125rem 1.25rem 0.5rem;
 }
 
 .logo {
@@ -774,14 +774,14 @@ onUnmounted(() => {
 }
 
 .phone-top {
-  padding: 0.9375rem 1.375rem 0.625rem;
+  padding: 0.75rem 1.25rem 0.875rem;
 }
 
 .phone-top h1 {
   font-size: 1.6875rem;
   font-weight: 760;
   color: #112d29;
-  margin: 0 0 0.5rem;
+  margin: 0 0 0.25rem;
 }
 
 .phone-top p {
@@ -789,8 +789,9 @@ onUnmounted(() => {
   margin: 0;
 }
 
+/* Bottom padding clears the fixed tab bar so nothing scrolls beneath it. */
 .phone-body {
-  padding: 0 1.125rem 1.875rem;
+  padding: 0 1.25rem calc(84px + env(safe-area-inset-bottom, 0px));
   flex: 1;
 }
 
@@ -801,12 +802,52 @@ onUnmounted(() => {
 }
 
 .appt {
-  padding: 18px;
+  padding: 16px 18px;
   margin-bottom: 12px;
 }
 .appt-wrap {
   position: relative;
+}
+/* Only the demo-fallback card carries a badge; the real appointment card
+   keeps a normal top padding instead of reserving badge space. */
+.appt-wrap.has-badge {
   padding-top: 26px;
+}
+.voice-mode-switch-wrap {
+  display: block;
+  margin-bottom: 12px;
+}
+.streamline-panel {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 14px 16px;
+  margin-bottom: 12px;
+  border: 1px dashed #9fd2c8;
+  background: rgba(255, 255, 255, 0.9);
+}
+.streamline-icon {
+  width: 34px;
+  height: 34px;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #e5f6f2;
+  border-radius: 10px;
+  font-size: 16px;
+}
+.streamline-text h3 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 750;
+  color: #112d29;
+}
+.streamline-text .hint-sub {
+  margin-top: 4px;
 }
 .when.muted {
   color: var(--text-3);
@@ -886,11 +927,11 @@ onUnmounted(() => {
 }
 
 .conversation-card {
-  padding: 1.5625rem 1.25rem;
+  padding: 1.125rem 1.125rem 1.25rem;
   background: rgba(255, 255, 255, 0.95);
   border-radius: 1.5rem;
   box-shadow: 0 0.375rem 0.5625rem rgba(23, 75, 67, 0.11);
-  margin-bottom: 1.875rem;
+  margin-bottom: 12px;
 }
 
 .card-header {
@@ -935,15 +976,18 @@ onUnmounted(() => {
   background: rgba(15, 118, 110, 0.1);
 }
 
-.new-session-btn.end:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
+.new-session-btn.end {
+  border-color: #e3a3a3;
+  color: #c73737;
 }
 
-.session-actions {
-  display: flex;
-  justify-content: flex-start;
-  padding: 0 0 0.75rem;
+.new-session-btn.end:active:not(:disabled) {
+  background: #fff5f5;
+}
+
+.new-session-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 .icon-wrap {
@@ -971,8 +1015,21 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 0.75rem;
   margin-bottom: 1rem;
-  max-height: 200px;
+  max-height: 220px;
   overflow-y: auto;
+  /* Room for the thin scrollbar so it never overlays right-aligned bubbles,
+     and keep wheel events inside the card instead of chaining to the page. */
+  padding-right: 6px;
+  overscroll-behavior: contain;
+}
+
+.messages::-webkit-scrollbar {
+  width: 4px;
+}
+
+.messages::-webkit-scrollbar-thumb {
+  background: #c6dcd7;
+  border-radius: 2px;
 }
 
 .message {
@@ -1168,7 +1225,7 @@ onUnmounted(() => {
 }
 
 .appointment-card {
-  margin: 0 0 1.5rem;
+  margin: 0 0 12px;
   padding: 1.125rem;
   background: #fff;
   border-radius: 1.25rem;
@@ -1252,8 +1309,7 @@ onUnmounted(() => {
   flex-wrap: wrap;
   gap: 0.5rem;
   margin-top: 0;
-  overflow-x: auto;
-  scrollbar-width: none;
+  padding-bottom: 0.25rem;
 }
 
 .chips::-webkit-scrollbar {
@@ -1537,13 +1593,23 @@ onUnmounted(() => {
   color: #c73737;
 }
 
+/* Explicitly fixed + opaque: the global .phone-tabbar in style.css is
+   position:fixed, and the old scoped style left that in place while making
+   the bar translucent — content ghosted through it while scrolling. */
 .phone-tabbar {
+  position: fixed;
+  bottom: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 100%;
+  max-width: 390px;
+  z-index: 30;
   display: flex;
   justify-content: space-around;
-  padding: 0.75rem 0;
-  background: rgba(255, 255, 255, 0.97);
+  padding: 0.625rem 0 calc(0.625rem + env(safe-area-inset-bottom, 0px));
+  background: #ffffff;
   border-top: 1px solid #dce8e6;
-  margin-top: auto;
+  box-shadow: 0 -4px 16px rgba(23, 75, 67, 0.06);
 }
 
 .phone-tabbar button {
