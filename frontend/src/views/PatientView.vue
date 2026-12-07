@@ -1006,6 +1006,8 @@ onUnmounted(() => {
   flex-direction: column;
   gap: 0.75rem;
   margin-bottom: 1rem;
+  height: 220px;
+  min-height: 220px;
   max-height: 220px;
   overflow-y: auto;
   /* Room for the thin scrollbar so it never overlays right-aligned bubbles,
