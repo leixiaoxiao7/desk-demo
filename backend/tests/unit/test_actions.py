@@ -657,3 +657,177 @@ async def test_execute_book_stores_canonical_start(service, repo):
     )
     assert row is not None
     assert row["start"] == "2026-12-09T10:00"
+
+
+async def _seed_patient(repo, patient_id: str = "P0001", phone: str = "61234567", name_zh: str = "陳小明"):
+    """Seed a minimal patient row for proxy-booking tests."""
+    await repo.insert_patient(
+        patient_id=patient_id,
+        phone=phone,
+        name_zh=name_zh,
+        name_en=None,
+        surname_zh=name_zh[0],
+        surname_en=None,
+        preferred_call=None,
+        spelling_note=None,
+        reading_aliases={},
+        lang_pref="yue",
+        consent_memory=True,
+        created_at=clock.now().isoformat(),
+    )
+
+
+def _proxy_payload(**overrides):
+    """Payload shaped like tools._propose_booking output for a proxy booking."""
+    payload = {
+        "doctor_id": "dr_chan_tm",
+        "branch_id": "central",
+        "service_id": "gp",
+        "start": "2026-12-09T10:00",
+        "patient_name": "肖小",
+        "phone": "61234567",
+        "patient_id": "P0001",
+        "for_whom": "other",
+        "relation": None,
+    }
+    payload.update(overrides)
+    return payload
+
+
+async def _confirm_book(service, session, payload):
+    session.offered_slots.add((payload["doctor_id"], payload["start"]))
+    action = await service.propose(session, "book", payload, make_view("book"))
+    return await service.confirm(session, action.action_id, action.version, action.payload_hash)
+
+
+@pytest.mark.asyncio
+async def test_book_other_syncs_family_member(service, repo):
+    """Confirming a proxy booking records the relative in family_members."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(service, session, _proxy_payload())
+    assert result["ok"] is True
+
+    fam = await repo.execute("SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert fam is not None
+    assert fam["relation"] == "other"
+    assert fam["name_zh"] == "肖小"
+    assert fam["proxy_confirmed_at"] is not None
+
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_book_other_invalid_relation_falls_back_to_other(service, repo):
+    """A relation outside the Literal vocabulary is stored as 'other'."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(service, session, _proxy_payload(relation="外公"))
+    assert result["ok"] is True
+
+    fam = await repo.execute("SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert fam["relation"] == "other"
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "other"
+
+
+@pytest.mark.asyncio
+async def test_book_proxy_sync_idempotent_by_name(service, repo):
+    """A second booking for the same named person does not duplicate the row."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    await _confirm_book(service, session, _proxy_payload())
+    await _confirm_book(service, session, _proxy_payload(start="2026-12-09T14:00"))
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1
+    assert rows[0]["proxy_confirmed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_book_parent_relation_overwrites_name(service, repo):
+    """§8.2: mother/father/spouse have one row each; re-saving overwrites the name."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    await _confirm_book(service, session, _proxy_payload(patient_name="陳太", relation="mother"))
+    await _confirm_book(
+        service, session, _proxy_payload(patient_name="林太", relation="mother", start="2026-12-09T14:00")
+    )
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1
+    assert rows[0]["name_zh"] == "林太"
+
+
+@pytest.mark.asyncio
+async def test_book_family_existing_member_inherits_relation(service, repo):
+    """Booking for someone already in family_members keeps the stored relation."""
+    await _seed_patient(repo)
+    now_iso = clock.now().isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES ('F0001', 'P0001', 'son', '李子軒', NULL, NULL, '{}', 0, NULL, ?, ?)""",
+        (now_iso, now_iso),
+    )
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(
+        service, session, _proxy_payload(for_whom="family", patient_name="李子軒")
+    )
+    assert result["ok"] is True
+
+    rows = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_all=True
+    )
+    assert len(rows) == 1  # no duplicate
+    assert rows[0]["proxy_confirmed_at"] is not None  # backfilled by confirm
+
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "son"  # inherited from the member row
+
+
+@pytest.mark.asyncio
+async def test_book_self_creates_no_family_member(service, repo):
+    """Self bookings never touch family_members and keep relation='self'."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    result = await _confirm_book(
+        service, session, _proxy_payload(for_whom="self", patient_name="陳小明", relation="self")
+    )
+    assert result["ok"] is True
+
+    fam = await repo.execute("SELECT * FROM family_members WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert fam is None
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt["relation"] == "self"
+
+
+@pytest.mark.asyncio
+async def test_book_sync_failure_does_not_fail_booking(service, repo, monkeypatch):
+    """A family-sync error is swallowed; the booking stays authoritative."""
+    await _seed_patient(repo)
+    session = MockSession("sess1", patient_id="P0001")
+
+    async def boom(*args, **kwargs):
+        raise RuntimeError("db exploded")
+
+    monkeypatch.setattr(service, "_sync_proxy_family", boom)
+
+    result = await _confirm_book(service, session, _proxy_payload())
+    assert result["ok"] is True
+
+    appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
+    assert appt is not None
+    assert appt["status"] == "booked"

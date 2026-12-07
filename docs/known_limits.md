@@ -28,3 +28,19 @@
 （booking/manage_appointment/profile），而非一律 clinic_faq
 （§7.5 级联末端的有意调整）。`last_service_skill` 为内存态，服务重启后
 丢失；超过 5 回合或终端路由后不再延续。
+
+## 代约家属自动同步 (2026-12-07)
+
+预约确认（book execute）成功时会 best-effort 把代约对象 upsert 进
+`family_members`（relation 缺省/非词表值 → `other`，`proxy_confirmed_at`
+= 确认时间，同步失败不影响预约）。这是对 §8.2 的有意偏离：契约原本要求
+独立授权卡写明「同意記住佢嘅名」，现把预约读回卡的「確認」一并视为代约
+授权（用户已拍板）。无电话的家属不会出现独立病人档案；前台病人列表通过
+`proxy_contacts`（家属 ∪ 账户预约代约名）在账户条目下附属展示。
+
+## Eval 环境开关 (2026-12-07)
+
+跑 eval（`python -m app.eval.run --provider mock`）必须显式
+`ENABLE_RESCHEDULE=false`（或 .env 保持关闭）。开启时 manage_appointment
+技能白名单含 find_available_slots，DemoMockLLM `_detect_skill` 会把取消
+类用例误判为 booking（mg-en-03/mg-zh-01 假失败）。

@@ -311,3 +311,98 @@ async def test_session_with_patient_info(session_repo, repo):
     # Patient name should be available through LEFT JOIN
     assert our_session.get("name_zh") == "測試病人" or our_session.get("preferred_call") == "測試"
 
+
+async def _seed_account(repo, patient_id="P0001", phone="61234567", name_zh="陳小明"):
+    """Seed an account-holder patient row."""
+    await repo.insert_patient(
+        patient_id=patient_id,
+        phone=phone,
+        name_zh=name_zh,
+        name_en=None,
+        surname_zh=name_zh[0],
+        surname_en=None,
+        preferred_call=None,
+        spelling_note=None,
+        reading_aliases={},
+        lang_pref="yue",
+        consent_memory=True,
+        created_at=datetime.now(timezone.utc).isoformat(),
+    )
+
+
+def _deps(repo):
+    from types import SimpleNamespace
+
+    return SimpleNamespace(repo=repo)
+
+
+@pytest.mark.asyncio
+async def test_proxy_contacts_family_and_appointment(repo):
+    """proxy_contacts unions family_members and proxy names from booked appointments."""
+    from app.api.staff import _proxy_contacts
+
+    await _seed_account(repo)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES ('F0001', 'P0001', 'son', '李小明', NULL, NULL, '{}', 0, ?, ?, ?)""",
+        (now_iso, now_iso, now_iso),
+    )
+    await repo.insert_appointment(
+        ref="100001", doctor_id="dr_chan_tm", branch_id="central", service_id="gp",
+        start="2026-12-09T10:00", patient_name="王阿姨", phone="61234567",
+        patient_id="P0001", relation=None, status="booked",
+        created_by="assistant", created_at=now_iso,
+    )
+    # Self booking (own name) must not appear
+    await repo.insert_appointment(
+        ref="100002", doctor_id="dr_chan_tm", branch_id="central", service_id="gp",
+        start="2026-12-10T10:00", patient_name="陳小明", phone="61234567",
+        patient_id="P0001", relation="self", status="booked",
+        created_by="assistant", created_at=now_iso,
+    )
+    # Cancelled appointment must not appear
+    await repo.insert_appointment(
+        ref="100003", doctor_id="dr_chan_tm", branch_id="central", service_id="gp",
+        start="2026-12-11T10:00", patient_name="已取消者", phone="61234567",
+        patient_id="P0001", relation=None, status="cancelled",
+        created_by="assistant", created_at=now_iso,
+    )
+
+    row = {"patient_id": "P0001", "name_zh": "陳小明", "name_en": None}
+    contacts = await _proxy_contacts(_deps(repo), row)
+
+    assert contacts == [
+        {"name": "李小明", "relation_label": "儿子", "source": "family"},
+        {"name": "王阿姨", "relation_label": None, "source": "appointment"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_proxy_contacts_family_wins_name_collision(repo):
+    """A name present in both family_members and appointments appears once, as family."""
+    from app.api.staff import _proxy_contacts
+
+    await _seed_account(repo)
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES ('F0001', 'P0001', 'other', '肖小', NULL, NULL, '{}', 0, ?, ?, ?)""",
+        (now_iso, now_iso, now_iso),
+    )
+    await repo.insert_appointment(
+        ref="100004", doctor_id="dr_chan_tm", branch_id="central", service_id="gp",
+        start="2026-12-12T12:00", patient_name="肖小", phone="61234567",
+        patient_id="P0001", relation="other", status="booked",
+        created_by="assistant", created_at=now_iso,
+    )
+
+    row = {"patient_id": "P0001", "name_zh": "陳小明", "name_en": None}
+    contacts = await _proxy_contacts(_deps(repo), row)
+
+    assert contacts == [{"name": "肖小", "relation_label": "其他", "source": "family"}]
+
