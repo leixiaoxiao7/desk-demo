@@ -144,6 +144,7 @@ async def list_live_sessions() -> dict[str, Any]:
         participants = session.outbox.participant_count()
         entries.append({
             "session_id": state.session_id,
+            "ref": state.ref,
             "status": "active" if participants > 0 else "detached",
             "patient_id": state.patient_id,
             "patient_name": patient_name,
@@ -151,6 +152,7 @@ async def list_live_sessions() -> dict[str, Any]:
             "phone_last4": phone_last4,
             "lang_mode": state.lang_mode,
             "human_takeover": state.human_takeover,
+            "voice_mode": state.voice_mode,
             "busy": session.active_turn_no() is not None,
             "has_pending": state.pending is not None,
             "participants": participants,

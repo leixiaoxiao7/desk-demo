@@ -19,6 +19,10 @@ from .views import ActionView, MemoryView, ProfileView, SourceItem, TurnSummary
 Lang = Literal["yue", "en", "zh"]
 LangMode = Literal["auto", "yue", "en", "zh"]
 
+# Voice interaction mode per session (voice_continuous_plan §7.1):
+# traditional = push-to-talk, streamline = continuous VAD loop.
+VoiceMode = Literal["traditional", "streamline"]
+
 # ====================
 # Envelope
 # ====================
@@ -53,6 +57,12 @@ class SetLangModePayload(BaseModel):
     model_config = {"extra": "forbid"}
 
     lang_mode: LangMode
+
+
+class SetVoiceModePayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    mode: VoiceMode
 
 
 class TextInputPayload(BaseModel):
@@ -154,6 +164,7 @@ class HelloAckPayload(BaseModel):
     langgraph: bool
     capabilities: dict[str, object] = Field(default_factory=dict)
     vad_config: dict[str, float | int] | None = None
+    session_ref: str | None = None
 
 
 class StatePayload(BaseModel):
@@ -164,6 +175,7 @@ class StatePayload(BaseModel):
     reply_lang: Lang | None = None
     patient: ProfileView | None = None
     pending: ActionView | None = None
+    voice_mode: VoiceMode = "traditional"
 
 
 class TranscriptPartialPayload(BaseModel):
@@ -344,6 +356,7 @@ class SessionEndedPayload(BaseModel):
 CLIENT_EVENTS = {
     "hello",
     "set_lang_mode",
+    "set_voice_mode",
     "text_input",
     "audio_start",
     "audio_end",
@@ -392,6 +405,7 @@ PAYLOAD_MODELS = {
     # Client
     "hello": HelloPayload,
     "set_lang_mode": SetLangModePayload,
+    "set_voice_mode": SetVoiceModePayload,
     "text_input": TextInputPayload,
     "audio_start": AudioStartPayload,
     "audio_end": AudioEndPayload,

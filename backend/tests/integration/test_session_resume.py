@@ -168,6 +168,44 @@ async def test_resume_restores_conversation():
 
 
 @pytest.mark.asyncio
+async def test_session_ref_survives_resume():
+    """The 会话编号 is assigned once at creation and stays stable across
+    reconnects (view switches, page refreshes)."""
+    with TestClient(app) as client:
+        with client.websocket_connect("/ws") as ws1:
+            ws1.send_json({
+                "type": "hello",
+                "id": "test-hello-1",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+            msg = ws1.receive_json()
+            session_id = msg["payload"]["session_id"]
+            ref = msg["payload"]["session_ref"]
+            assert ref
+
+        with client.websocket_connect("/ws") as ws2:
+            ws2.send_json({
+                "type": "hello",
+                "id": "test-hello-2",
+                "ts": int(time.time() * 1000),
+                "turn_no": None,
+                "payload": {
+                    "session_id": session_id,
+                    "lang_mode": "en",
+                    "client": {"ua": "test", "sample_rate": 16000},
+                },
+            })
+            msg = ws2.receive_json()
+            assert msg["payload"]["restored"] is True
+            assert msg["payload"]["session_ref"] == ref
+
+
+@pytest.mark.asyncio
 async def test_resume_replays_the_opening_greeting():
     """The greeting is a real conversation message: reconnecting (view switch,
     page refresh) restores with restored=true, which replays history from the

@@ -137,6 +137,33 @@ def test_two_patients_get_distinct_sessions_and_live_list(two_patients):
         assert by_patient[P0005]["phone_last4"] == "4567"
 
 
+def test_sessions_get_human_readable_refs(two_patients):
+    """Every session carries a 会话编号: assigned at creation, distinct per
+    session, present in hello_ack and in the staff live list."""
+    import re
+
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as ws2:
+            ws2.send_json(_hello())
+            ack2 = recv_json(ws2)
+            sid2 = ack2["payload"]["session_id"]
+            ref2 = ack2["payload"]["session_ref"]
+        with client.websocket_connect(f"/ws?patient={P0005}") as ws5:
+            ws5.send_json(_hello())
+            ack5 = recv_json(ws5)
+            sid5 = ack5["payload"]["session_id"]
+            ref5 = ack5["payload"]["session_ref"]
+
+        assert re.fullmatch(r"C\d{6}", ref2), ref2
+        assert re.fullmatch(r"C\d{6}", ref5), ref5
+        assert ref2 != ref5
+
+        resp = client.get("/api/staff/live-sessions")
+        rows = {r["session_id"]: r for r in resp.json()["sessions"]}
+        assert rows[sid2]["ref"] == ref2
+        assert rows[sid5]["ref"] == ref5
+
+
 def test_wrong_patient_cannot_resume_others_session(two_patients):
     with TestClient(app) as client:
         with client.websocket_connect(f"/ws?patient={P0002}") as ws2:
@@ -238,6 +265,16 @@ def _set_lang_mode(lang_mode: str) -> dict:
         "ts": 1234567890003,
         "turn_no": None,
         "payload": {"lang_mode": lang_mode},
+    }
+
+
+def _set_voice_mode(mode: str) -> dict:
+    return {
+        "type": "set_voice_mode",
+        "id": "test-voice-mode",
+        "ts": 1234567890004,
+        "turn_no": None,
+        "payload": {"mode": mode},
     }
 
 
@@ -394,3 +431,51 @@ def test_set_lang_mode_keeps_patient_identity(two_patients):
             assert patient["name"] == "李美儀"
             assert "phone" not in patient
             assert sid2
+
+
+def test_set_voice_mode_syncs_state_summary_and_monitors(two_patients):
+    """voice_continuous_plan §7.1: voice_mode is server-held session state.
+
+    Participant flip → state broadcast reaches participant + attached monitor,
+    the live-sessions summary follows, and a monitor attaching afterwards
+    learns the mode from the resume state event.
+    """
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as part:
+            sid = _consume_patient_portal_handshake(part)
+            assert _find_live(client, sid)["voice_mode"] == "traditional"
+
+            with client.websocket_connect(f"/ws?sid={sid}&role=monitor") as mon:
+                _monitor_handshake(mon)
+
+                part.send_json(_set_voice_mode("streamline"))
+                st_part, _ = recv_until(part, "state")
+                assert st_part["payload"]["voice_mode"] == "streamline"
+                st_mon, _ = recv_until(mon, "state")
+                assert st_mon["payload"]["voice_mode"] == "streamline"
+                assert _find_live(client, sid)["voice_mode"] == "streamline"
+
+            with client.websocket_connect(f"/ws?sid={sid}&role=monitor") as mon2:
+                mon2.send_json(_hello())
+                assert recv_json(mon2)["type"] == "hello_ack"
+                st, _ = recv_until(mon2, "state")
+                assert st["payload"]["voice_mode"] == "streamline"
+
+            part.send_json(_set_voice_mode("traditional"))
+            st_part, _ = recv_until(part, "state")
+            assert st_part["payload"]["voice_mode"] == "traditional"
+            assert _find_live(client, sid)["voice_mode"] == "traditional"
+
+
+def test_monitor_cannot_set_voice_mode(two_patients):
+    """Monitors are read-only: set_voice_mode from a monitor is rejected and
+    the session mode is unchanged."""
+    with TestClient(app) as client:
+        with client.websocket_connect(f"/ws?patient={P0002}") as part:
+            sid = _consume_patient_portal_handshake(part)
+            with client.websocket_connect(f"/ws?sid={sid}&role=monitor") as mon:
+                _monitor_handshake(mon)
+                mon.send_json(_set_voice_mode("streamline"))
+                err, _ = recv_until(mon, "error")
+                assert err["payload"]["code"] == "BAD_EVENT"
+                assert _find_live(client, sid)["voice_mode"] == "traditional"

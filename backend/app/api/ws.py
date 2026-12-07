@@ -505,6 +505,10 @@ async def websocket_endpoint(
                     session.outbox.add_websocket(websocket, monitor=True)
                     deps = get_deps()
 
+                    snapshot = await deps.session_repo.load_session(target_sid)
+                    if session.state.ref is None and snapshot is not None:
+                        session.state.ref = snapshot.ref
+
                     await outbox.send_json({
                         "type": "hello_ack",
                         "id": envelope.id,
@@ -523,10 +527,10 @@ async def websocket_endpoint(
                             "langgraph": settings.use_langgraph,
                             "capabilities": _hello_capability_flags(),
                             "vad_config": _vad_config(),
+                            "session_ref": session.state.ref,
                         },
                     })
 
-                    snapshot = await deps.session_repo.load_session(target_sid)
                     await _send_resume_views(
                         outbox,
                         session.state,
@@ -566,13 +570,19 @@ async def websocket_endpoint(
                         session.outbox.add_websocket(websocket)
 
                         deps = get_deps()
-                        if patient and not session.state.patient_id:
-                            if await bind_patient(session.state, deps, patient):
-                                await _send_patient_views(session.outbox, session.state, deps)
 
-                        logger.info(f"Session {requested_session_id} resumed from memory")
+                        # Replay state, patient, memory and conversation. The
+                        # message log lives in the database, not on the runtime.
+                        snapshot = await deps.session_repo.load_session(
+                            requested_session_id
+                        )
+                        if session.state.ref is None and snapshot is not None:
+                            session.state.ref = snapshot.ref
 
-                        # Send hello_ack with restored=true
+                        # hello_ack must be the first event this socket sees:
+                        # patient views ride the shared session outbox (a
+                        # second writer), so bind AFTER the ack to keep the
+                        # ordering deterministic.
                         await outbox.send_json({
                             "type": "hello_ack",
                             "id": envelope.id,
@@ -591,14 +601,16 @@ async def websocket_endpoint(
                                 "langgraph": settings.use_langgraph,
                                 "capabilities": _hello_capability_flags(),
                                 "vad_config": _vad_config(),
+                                "session_ref": session.state.ref,
                             },
                         })
 
-                        # Replay state, patient, memory and conversation. The
-                        # message log lives in the database, not on the runtime.
-                        snapshot = await deps.session_repo.load_session(
-                            requested_session_id
-                        )
+                        if patient and not session.state.patient_id:
+                            if await bind_patient(session.state, deps, patient):
+                                await _send_patient_views(session.outbox, session.state, deps)
+
+                        logger.info(f"Session {requested_session_id} resumed from memory")
+
                         await _send_resume_views(
                             outbox,
                             session.state,
@@ -625,6 +637,7 @@ async def websocket_endpoint(
                         # Create session state
                         state = SessionState(
                             session_id=snapshot.session_id,
+                            ref=snapshot.ref,
                             lang_mode=snapshot.lang_mode,
                             last_user_lang=snapshot.last_user_lang,
                         )
@@ -720,6 +733,7 @@ async def websocket_endpoint(
                                 "langgraph": settings.use_langgraph,
                                 "capabilities": _hello_capability_flags(),
                                 "vad_config": _vad_config(),
+                                "session_ref": state.ref,
                             },
                         })
 
@@ -743,7 +757,7 @@ async def websocket_endpoint(
                 from app import clock
 
                 deps = get_deps()
-                await deps.session_repo.create_session(
+                state.ref = await deps.session_repo.create_session(
                     session_id, payload.lang_mode, clock.now().isoformat()
                 )
 
@@ -771,6 +785,7 @@ async def websocket_endpoint(
                         "langgraph": settings.use_langgraph,
                         "capabilities": _hello_capability_flags(),
                         "vad_config": _vad_config(),
+                        "session_ref": state.ref,
                     },
                 })
 

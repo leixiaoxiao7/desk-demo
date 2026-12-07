@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from app.audio.speaker import SpeakerProfile
-from app.protocol.events import Lang, LangMode
+from app.protocol.events import Lang, LangMode, VoiceMode
 from app.runtime.history import History
 from app.runtime.outbox import Outbox
 from app.runtime.turn import AudioInput, TextInput, TurnPipeline
@@ -39,6 +39,9 @@ class SessionState:
     """State for a session that persists across turns."""
 
     session_id: str
+    # Human-readable call reference (会话编号, e.g. C042517), assigned at
+    # creation and kept stable across resumes; shown on all three views.
+    ref: str | None = None
     lang_mode: LangMode = "auto"
     patient_id: str | None = None
     patient: Any = None  # PatientContext cached
@@ -56,6 +59,13 @@ class SessionState:
     pending: Any = None  # ActionView if any
     offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
     human_takeover: bool = False  # True when human receptionist has taken over
+    # Participant-chosen voice interaction mode; monitors read it via the
+    # state event / live-sessions summary, only the participant may set it.
+    voice_mode: VoiceMode = "traditional"
+    # Consecutive blank-ASR turns. The first gets the "didn't catch that"
+    # reprompt; later ones stay silent so continuous mode cannot loop the
+    # reprompt on noise/echo. Reset by any non-blank transcript.
+    consecutive_empty: int = 0
     ended: bool = False
     # Timestamps from audio_start/audio_end before the turn pipeline runs.
     ingress_timings: dict[str, float] = field(default_factory=dict)

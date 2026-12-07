@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import json
 import logging
+import secrets
+import sqlite3
 from datetime import datetime, timezone
 from typing import Any
 
 from app.domain.repo import Repository
 
 logger = logging.getLogger(__name__)
+
+
+def generate_session_ref() -> str:
+    """Human-readable call reference (会话编号), e.g. C042517."""
+    return f"C{secrets.randbelow(1_000_000):06d}"
 
 
 class SessionSnapshot:
@@ -29,8 +36,10 @@ class SessionSnapshot:
         staff_note: str | None,
         tags: list[str],
         messages: list[dict[str, Any]],  # [{message_id, turn_no, seq, role, text, lang, source_labels, created_at}]
+        ref: str | None = None,
     ):
         self.session_id = session_id
+        self.ref = ref
         self.patient_id = patient_id
         self.status = status
         self.lang_mode = lang_mode
@@ -51,24 +60,36 @@ class SessionRepo:
     def __init__(self, repo: Repository):
         self.repo = repo
 
-    async def create_session(self, session_id: str, lang_mode: str, started_at: str) -> None:
-        """Create a new session record.
+    async def create_session(self, session_id: str, lang_mode: str, started_at: str) -> str | None:
+        """Create a new session record with its human-readable ref.
 
         Args:
             session_id: Unique session identifier
             lang_mode: Language mode (auto/yue/en/zh)
             started_at: ISO8601 timestamp
+
+        Returns:
+            The session's ref (会话编号), or None if the insert failed.
         """
-        try:
-            await self.repo.execute(
-                """
-                INSERT INTO sessions (session_id, lang_mode, started_at, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?)
-                """,
-                (session_id, lang_mode, started_at, started_at, started_at),
-            )
-        except Exception as e:
-            logger.error(f"Failed to create session {session_id}: {e}", exc_info=True)
+        ref = generate_session_ref()
+        for _attempt in range(5):
+            try:
+                await self.repo.execute(
+                    """
+                    INSERT INTO sessions (session_id, lang_mode, started_at, created_at, updated_at, ref)
+                    VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (session_id, lang_mode, started_at, started_at, started_at, ref),
+                )
+                return ref
+            except sqlite3.IntegrityError:
+                ref = generate_session_ref()  # Ref collision, retry
+                continue
+            except Exception as e:
+                logger.error(f"Failed to create session {session_id}: {e}", exc_info=True)
+                return None
+        logger.error(f"Failed to create session {session_id}: ref collisions")
+        return None
 
     async def update_session_patient(self, session_id: str, patient_id: str | None) -> None:
         """Update session's patient_id.
@@ -330,6 +351,7 @@ class SessionRepo:
 
             return SessionSnapshot(
                 session_id=session_row["session_id"],
+                ref=session_row["ref"] if "ref" in session_row.keys() else None,
                 patient_id=session_row["patient_id"],
                 status=session_row["status"],
                 lang_mode=session_row["lang_mode"],
@@ -364,7 +386,7 @@ class SessionRepo:
             if status:
                 sessions = await self.repo.execute(
                     """
-                    SELECT s.session_id, s.patient_id, s.status, s.started_at, s.last_turn_at, s.ended_at, s.tags,
+                    SELECT s.session_id, s.ref, s.patient_id, s.status, s.started_at, s.last_turn_at, s.ended_at, s.tags,
                            p.preferred_call, p.name_zh, p.name_en,
                            (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) as message_count,
                            (SELECT COUNT(*) FROM handoffs h WHERE h.session_id = s.session_id) as handoff_count
@@ -380,7 +402,7 @@ class SessionRepo:
             else:
                 sessions = await self.repo.execute(
                     """
-                    SELECT s.session_id, s.patient_id, s.status, s.started_at, s.last_turn_at, s.ended_at, s.tags,
+                    SELECT s.session_id, s.ref, s.patient_id, s.status, s.started_at, s.last_turn_at, s.ended_at, s.tags,
                            p.preferred_call, p.name_zh, p.name_en,
                            (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.session_id) as message_count,
                            (SELECT COUNT(*) FROM handoffs h WHERE h.session_id = s.session_id) as handoff_count
@@ -460,6 +482,7 @@ class SessionRepo:
             return {
                 "session": {
                     "session_id": snapshot.session_id,
+                    "ref": snapshot.ref,
                     "patient_id": snapshot.patient_id,
                     "status": snapshot.status,
                     "lang_mode": snapshot.lang_mode,

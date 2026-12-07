@@ -175,6 +175,33 @@ class Repository:
         except sqlite3.OperationalError:
             pass  # Column already exists
 
+        # Sessions get a human-readable call reference (会话编号), shown
+        # across patient / desk / reception views instead of the raw id.
+        try:
+            await self.execute("ALTER TABLE sessions ADD COLUMN ref TEXT")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+        await self.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS ux_sessions_ref "
+            "ON sessions(ref) WHERE ref IS NOT NULL"
+        )
+        # Backfill rows created before the ref existed.
+        import secrets as _secrets
+
+        missing = await self.execute(
+            "SELECT session_id FROM sessions WHERE ref IS NULL", fetch_all=True
+        )
+        for row in missing:
+            for _attempt in range(5):
+                try:
+                    await self.execute(
+                        "UPDATE sessions SET ref = ? WHERE session_id = ?",
+                        (f"C{_secrets.randbelow(1_000_000):06d}", row["session_id"]),
+                    )
+                    break
+                except sqlite3.IntegrityError:
+                    continue  # Ref collision, retry with a fresh number
+
     def _get_connection(self) -> sqlite3.Connection:
         """Get or create connection (not thread-safe, use _lock)."""
         if self._conn is None:
