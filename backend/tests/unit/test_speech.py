@@ -6,7 +6,7 @@ Uses MockTTS (100ms silent WAV, no network).
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,6 +32,8 @@ class MockSettings:
     tts_voice_en: str = "en-voice"
     tts_voice_zh: str = "zh-voice"
     enable_filler: bool = False  # Disable filler for unit tests
+    continuous_mode: bool = False
+    asr_min_confidence: float = 0.5
 
 
 @dataclass
@@ -90,6 +92,7 @@ class MockTurn:
 
     turn_no: int
     abstain_triggered: bool = False
+    timings: dict[str, float] = field(default_factory=dict)
 
 
 @pytest.fixture

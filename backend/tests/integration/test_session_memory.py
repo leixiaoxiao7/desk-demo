@@ -17,7 +17,7 @@ from app.domain.repo import Repository
 from app.domain.session_repo import SessionRepo
 from app.memory.mock_memory import MockSoftMemory
 from app.memory.profile_store import ProfileStore
-from app.providers.base import Done, TextDelta, Usage
+from app.providers.base import AsrResult, Done, TextDelta, Usage
 from app.providers.mock import MockASR, MockTTS
 from app.runtime.outbox import Outbox
 from app.runtime.session import SessionRuntime, SessionState
@@ -60,6 +60,8 @@ class RecordingLLM:
 class _Settings:
     use_langgraph: bool = False
     enable_filler: bool = False
+    continuous_mode: bool = False
+    asr_min_confidence: float = 0.5
     asr_hints_limit: int = 10
     tts_voice_yue: str = "yue-voice"
     tts_voice_en: str = "en-voice"
@@ -226,6 +228,86 @@ async def test_silent_clip_repeats_the_open_question(tmp_path):
     said = [text for text, _lang, _voice in deps.tts.recorded_calls]
     assert any("didn't catch" in text for text in said), said
     assert any("Which branch would you prefer?" in text for text in said), said
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_consecutive_silent_clips_stay_silent_after_first(tmp_path):
+    """Continuous-mode noise triggers must not loop "I didn't catch that".
+
+    The first blank clip gets the reprompt; later consecutive blanks stay
+    silent, and a real utterance resets the streak.
+    """
+    deps = await _build_deps(
+        tmp_path, replies=["Sure. Which branch would you prefer?"]
+    )
+    session = _make_session(deps)
+
+    await _say(session, deps, "I want to book a check-up.")
+    deps.tts.recorded_calls.clear()
+
+    await _say(session, deps, "")
+    said_first = [text for text, _lang, _voice in deps.tts.recorded_calls]
+    assert any("didn't catch" in text for text in said_first), said_first
+
+    deps.tts.recorded_calls.clear()
+    await _say(session, deps, "")
+    await _say(session, deps, "")
+    said_streak = [text for text, _lang, _voice in deps.tts.recorded_calls]
+    assert said_streak == [], said_streak
+
+    # A real utterance resets the streak: the next blank clip reprompts again.
+    await _say(session, deps, "Actually, never mind.")
+    deps.tts.recorded_calls.clear()
+    await _say(session, deps, "")
+    said_after_reset = [text for text, _lang, _voice in deps.tts.recorded_calls]
+    assert any("didn't catch" in text for text in said_after_reset), said_after_reset
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_streamline_blank_clips_never_get_a_spoken_reprompt(tmp_path):
+    """Continuous mode: an empty clip means the VAD fired on noise or echo,
+    not a deliberate attempt to speak — silent from the very first one."""
+    deps = await _build_deps(
+        tmp_path, replies=["Sure. Which branch would you prefer?"]
+    )
+    session = _make_session(deps)
+    session.state.voice_mode = "streamline"
+
+    await _say(session, deps, "I want to book a check-up.")
+    deps.tts.recorded_calls.clear()
+
+    await _say(session, deps, "")
+    await _say(session, deps, "")
+    said = [text for text, _lang, _voice in deps.tts.recorded_calls]
+    assert said == [], said
+    await session.close()
+
+
+@pytest.mark.asyncio
+async def test_low_confidence_asr_counts_as_no_speech(tmp_path):
+    """ASR hallucination on noise/echo (low-confidence garbage text) must not
+    reach the LLM or the speaker: the turn is handled as an empty clip."""
+    deps = await _build_deps(
+        tmp_path, replies=["Sure. Which branch would you prefer?"]
+    )
+    session = _make_session(deps)
+    session.state.voice_mode = "streamline"
+
+    await _say(session, deps, "I want to book a check-up.")
+    deps.tts.recorded_calls.clear()
+    prompts_before = len(deps.llm.prompts)
+
+    async def garbage(wav, spec, hints):
+        return AsrResult(text="嗯对", lang="zh", confidence=0.2, provider_ms=100)
+
+    deps.asr.transcribe = garbage
+    await session.pipeline.run(AudioInput(wav=b"RIFF" + b"\x00" * 64))
+
+    assert len(deps.llm.prompts) == prompts_before
+    said = [text for text, _lang, _voice in deps.tts.recorded_calls]
+    assert said == [], said
     await session.close()
 
 

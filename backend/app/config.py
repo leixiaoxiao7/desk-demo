@@ -37,6 +37,9 @@ class Settings(BaseSettings):
         default=8.0, alias="PLAYBACK_THRESHOLD_MULTIPLIER"
     )
     barge_in_duration_ms: int = Field(default=300, alias="BARGE_IN_DURATION_MS")
+    # ASR results below this confidence are hallucinated noise/echo, not
+    # speech: they count as empty turns (no bubble, no LLM, no reprompt).
+    asr_min_confidence: float = Field(default=0.5, alias="ASR_MIN_CONFIDENCE")
     enable_speaker_recognition: bool = Field(
         default=False, alias="ENABLE_SPEAKER_RECOGNITION"
     )

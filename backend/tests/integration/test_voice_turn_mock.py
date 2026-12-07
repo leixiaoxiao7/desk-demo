@@ -6,7 +6,7 @@ No real providers, no network calls.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -30,6 +30,8 @@ class MockSettings:
     tts_voice_yue: str = "yue-voice"
     tts_voice_en: str = "en-voice"
     tts_voice_zh: str = "zh-voice"
+    continuous_mode: bool = False
+    asr_min_confidence: float = 0.5
 
 
 @dataclass
@@ -79,6 +81,7 @@ class MockTurn:
 
     turn_no: int
     abstain_triggered: bool = False
+    timings: dict[str, float] = field(default_factory=dict)
 
 
 # ====================

@@ -414,6 +414,23 @@ class TurnPipeline:
 
                     text = normalize_transcript(result.text)
 
+                    # ASR hallucination gate: noise or speaker echo comes back
+                    # as short garbage text at low confidence. Below the gate
+                    # it counts as no speech at all — no bubble, no LLM turn.
+                    if (
+                        text
+                        and result.confidence is not None
+                        and result.confidence < self.deps.settings.asr_min_confidence
+                    ):
+                        logger.info(
+                            "ASR below confidence gate (%.2f < %.2f): %r",
+                            result.confidence,
+                            self.deps.settings.asr_min_confidence,
+                            text,
+                        )
+                        turn.trace.flags.append("asr_below_confidence_gate")
+                        text = ""
+
                     # Store ASR result in trace. Auto has no single forced locale.
                     turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
                     turn.trace.lang["asr_reported"] = result.lang
@@ -436,7 +453,8 @@ class TurnPipeline:
                     # transcribes Mandarin speech in Traditional characters. The
                     # raw text stays untouched for language detection and the LLM.
                     display_text = transcript_display_text(
-                        result.text,
+                        # Gated garbage renders as no speech, not a fake bubble.
+                        result.text if text else "",
                         self.session.lang_mode,
                         asr_reported,
                         self.session.last_user_lang,
@@ -472,15 +490,30 @@ class TurnPipeline:
                         empty_lang = self.session.last_user_lang or asr_reported
                         if empty_lang:
                             speech.set_reply_lang(empty_lang)
-                    await speech.say_template("asr_empty")
-                    # Nothing was said, so the conversation has not moved on:
-                    # put the open question back instead of ending on a dead
-                    # "I didn't catch that".
-                    reprompt = self.history.last_assistant_question(speech.reply_lang)
-                    if reprompt:
-                        await speech.say_verbatim(reprompt)
+                    self.session.consecutive_empty += 1
+                    # Continuous mode: an empty clip means the VAD fired on
+                    # noise or echo, not a deliberate attempt to speak — never
+                    # answer those with a spoken reprompt, just keep listening.
+                    # Push-to-talk keeps the first-time reprompt because a tap
+                    # with no speech IS user feedback; later taps stay silent.
+                    silent = (
+                        self.session.voice_mode == "streamline"
+                        or self.session.consecutive_empty > 1
+                    )
+                    if silent:
+                        turn.trace.flags.append("asr_empty_suppressed")
+                    else:
+                        await speech.say_template("asr_empty")
+                        # Nothing was said, so the conversation has not moved on:
+                        # put the open question back instead of ending on a dead
+                        # "I didn't catch that".
+                        reprompt = self.history.last_assistant_question(speech.reply_lang)
+                        if reprompt:
+                            await speech.say_verbatim(reprompt)
                     await speech.finish()
                     return
+                # A real utterance arrived: the silent streak is over.
+                self.session.consecutive_empty = 0
 
                 # Phase 2: Language detection
                 # An explicit switch request ("您说普通话吗") sticks for the
@@ -916,6 +949,7 @@ class TurnPipeline:
             "reply_lang": self.session.last_user_lang or "yue",
             "patient": profile_view_from_context(self.session.patient),
             "pending": self.session.pending,
+            "voice_mode": self.session.voice_mode,
         }
 
     async def send_human_reply(self, text: str) -> None:
