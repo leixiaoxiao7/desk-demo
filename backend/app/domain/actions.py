@@ -557,13 +557,21 @@ class ActionService:
             raise DomainError(ErrorCode.IDENTITY_REQUIRED, "Must be identified to add family")
 
         member_id = payload.get("member_id")
+        merged_label = None
         if not member_id:
             # Reuse an existing row for the same person (exact name, §8.2
             # relation match, or a kinship placeholder this save names) instead
             # of inserting a duplicate.
-            member_id = await self._find_family_member_id(
+            found = await self._find_family_member_id(
                 session.patient_id, payload["relation"], payload.get("name"), payload.get("name_en")
             )
+            if found:
+                member_id, previous_name = found
+                # A replaced kinship placeholder (外公) becomes the relation
+                # label — the person finally gets their real name, the
+                # relationship wording is kept.
+                if kinship_relation(previous_name) is not None:
+                    merged_label = previous_name.strip()
         if not member_id:
             # Generate new member_id
             member_id = await self._generate_family_member_id()
@@ -580,8 +588,8 @@ class ActionService:
             """
             INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
                                         spelling_note, reading_aliases, needs_name_review,
-                                        proxy_confirmed_at, created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        proxy_confirmed_at, created_at, updated_at, relation_label)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(member_id) DO UPDATE SET
                 name_zh = excluded.name_zh,
                 name_en = excluded.name_en,
@@ -589,6 +597,7 @@ class ActionService:
                 reading_aliases = excluded.reading_aliases,
                 needs_name_review = excluded.needs_name_review,
                 proxy_confirmed_at = excluded.proxy_confirmed_at,
+                relation_label = COALESCE(excluded.relation_label, family_members.relation_label),
                 updated_at = excluded.updated_at
             """,
             (
@@ -603,6 +612,7 @@ class ActionService:
                 now_dt.isoformat(),  # proxy_confirmed_at set on confirm
                 now_dt.isoformat(),
                 now_dt.isoformat(),
+                merged_label,
             ),
         )
 
@@ -683,32 +693,33 @@ class ActionService:
 
     async def _find_family_member_id(
         self, patient_id: str, relation: str, name_zh: str | None, name_en: str | None
-    ) -> str | None:
+    ) -> tuple[str, str] | None:
         """Find the family row a save should update instead of duplicating.
 
-        Order: exact name match; mother/father/spouse match by relation (§8.2,
-        one row each); then a unique placeholder row named with a bare kinship
-        term (外公/外婆 …) whose implied relation matches — the caller is
-        giving the real name of the person that placeholder stood for.
+        Returns (member_id, current_display_name) so the caller can keep the
+        old kinship term as relation_label when a placeholder gets its real
+        name. Order: exact name match; mother/father/spouse match by relation
+        (§8.2, one row each); then a unique placeholder row named with a bare
+        kinship term (外公/外婆 …) whose implied relation matches.
         """
         if name_zh or name_en:
             row = await self.repo.execute(
-                "SELECT member_id FROM family_members WHERE patient_id = ?"
+                "SELECT member_id, name_zh, name_en FROM family_members WHERE patient_id = ?"
                 " AND (name_zh = ? OR name_en = ?)",
                 (patient_id, name_zh or "", name_en or ""),
                 fetch_one=True,
             )
             if row:
-                return str(row["member_id"])
+                return str(row["member_id"]), str(row.get("name_zh") or row.get("name_en") or "")
 
         if relation in ("mother", "father", "spouse"):
             row = await self.repo.execute(
-                "SELECT member_id FROM family_members WHERE patient_id = ? AND relation = ?",
+                "SELECT member_id, name_zh, name_en FROM family_members WHERE patient_id = ? AND relation = ?",
                 (patient_id, relation),
                 fetch_one=True,
             )
             if row:
-                return str(row["member_id"])
+                return str(row["member_id"]), str(row.get("name_zh") or row.get("name_en") or "")
 
         rows = await self.repo.execute(
             "SELECT member_id, relation, name_zh, name_en FROM family_members WHERE patient_id = ?",
@@ -721,7 +732,8 @@ class ActionService:
             if kinship_relation(r.get("name_zh") or r.get("name_en")) == relation
         ]
         if len(placeholders) == 1:
-            return str(placeholders[0]["member_id"])
+            r = placeholders[0]
+            return str(r["member_id"]), str(r.get("name_zh") or r.get("name_en") or "")
         return None
 
     async def _generate_family_member_id(self) -> str:
@@ -762,11 +774,16 @@ class ActionService:
             )
             now_iso = now_dt.isoformat()
             if len(rows) == 1:
+                # For enum-expressible relations the enum map is enough; for
+                # "other" (grandparents, uncles …) keep the caller's kinship
+                # term as the display label so staff see 外公 instead of 其他.
                 await self.repo.execute(
                     "UPDATE family_members"
-                    " SET proxy_confirmed_at = COALESCE(proxy_confirmed_at, ?), updated_at = ?"
+                    " SET proxy_confirmed_at = COALESCE(proxy_confirmed_at, ?),"
+                    "     relation_label = COALESCE(relation_label, ?),"
+                    "     updated_at = ?"
                     " WHERE member_id = ?",
-                    (now_iso, now_iso, rows[0]["member_id"]),
+                    (now_iso, name if implied == "other" else None, now_iso, rows[0]["member_id"]),
                 )
                 return str(rows[0]["relation"])
             return implied

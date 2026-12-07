@@ -873,6 +873,7 @@ async def test_book_kinship_name_folds_into_unique_member(service, repo):
     )
     assert len(rows) == 1  # no placeholder row for 外婆
     assert rows[0]["name_zh"] == "肖小"
+    assert rows[0]["relation_label"] == "外婆"  # kinship term kept as display label
     assert rows[0]["proxy_confirmed_at"] is not None  # backfilled by the confirm
     appt = await repo.execute("SELECT * FROM appointments WHERE patient_id = ?", ("P0001",), fetch_one=True)
     assert appt["relation"] == "other"
@@ -918,6 +919,7 @@ async def test_family_save_merges_kinship_placeholder(service, repo):
     assert rows[0]["member_id"] == "F0001"  # placeholder row reused
     assert rows[0]["name_zh"] == "肖小"  # real name replaces the kinship term
     assert rows[0]["relation"] == "other"
+    assert rows[0]["relation_label"] == "外公"  # the placeholder term becomes the label
 
 
 @pytest.mark.asyncio

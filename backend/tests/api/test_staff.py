@@ -450,3 +450,131 @@ def test_contacts_summary_formats_family_and_proxy():
     ]) == "代约：王阿姨"
     assert _contacts_summary([]) == ""
 
+
+# ====================
+# POST /api/staff/patients — registration with household link
+# ====================
+
+
+def _create_req(**kw):
+    from app.api.staff import CreatePatientRequest
+
+    return CreatePatientRequest(**kw)
+
+
+async def _seed_member(repo, member_id="F0001", patient_id="P0001", relation="other", name="肖小"):
+    now_iso = datetime.now(timezone.utc).isoformat()
+    await repo.execute(
+        """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                       spelling_note, reading_aliases, needs_name_review,
+                                       proxy_confirmed_at, created_at, updated_at)
+           VALUES (?, ?, ?, ?, NULL, NULL, '{}', 0, ?, ?, ?)""",
+        (member_id, patient_id, relation, name, now_iso, now_iso, now_iso),
+    )
+
+
+@pytest.mark.asyncio
+async def test_create_patient_promotes_family_member(repo):
+    """Promoting 肖小 (F-row) creates a full profile linked to the account,
+    labelled 外公; the placeholder phone never collides with real numbers."""
+    from fastapi import HTTPException  # noqa: F401  (import parity with other tests)
+    from app.api.staff import _create_patient_with_link, _patient_staff_detail
+
+    await _seed_account(repo)
+    await _seed_member(repo)
+
+    result = await _create_patient_with_link(
+        _deps(repo),
+        _create_req(member_id="F0001", account_patient_id="P0001", relation_label="外公"),
+    )
+    assert result["ok"] is True
+    new_id = result["patient_id"]
+    assert new_id != "P0001"
+
+    patient = await repo.execute("SELECT * FROM patients WHERE patient_id = ?", (new_id,), fetch_one=True)
+    assert patient["name_zh"] == "肖小"
+    assert json.loads(patient["reading_aliases"])["linked_member_id"] == "F0001"
+    assert not patient["phone"].isdigit()  # placeholder: reached via the account's number
+
+    member = await repo.execute("SELECT * FROM family_members WHERE member_id = 'F0001'", fetch_one=True)
+    assert member["relation_label"] == "外公"
+
+    detail = await _patient_staff_detail(_deps(repo), new_id)
+    assert detail["household"]["account_patient_id"] == "P0001"
+    assert detail["household"]["relation_label"] == "外公"
+
+
+@pytest.mark.asyncio
+async def test_promote_kinship_placeholder_keeps_label(repo):
+    """Promoting a placeholder named 外公 with the real name keeps 外公 as the
+    relation label automatically."""
+    from app.api.staff import _create_patient_with_link
+
+    await _seed_account(repo)
+    await _seed_member(repo, name="外公")
+
+    result = await _create_patient_with_link(
+        _deps(repo),
+        _create_req(member_id="F0001", account_patient_id="P0001", name_zh="肖伯"),
+    )
+    assert result["ok"] is True
+
+    member = await repo.execute("SELECT * FROM family_members WHERE member_id = 'F0001'", fetch_one=True)
+    assert member["name_zh"] == "肖伯"
+    assert member["relation_label"] == "外公"
+
+
+@pytest.mark.asyncio
+async def test_create_patient_linked_new_member(repo):
+    """Registering 陳伯 linked as father creates both the profile and the
+    account's family row, cross-linked."""
+    from app.api.staff import _create_patient_with_link
+
+    await _seed_account(repo)
+
+    result = await _create_patient_with_link(
+        _deps(repo),
+        _create_req(name_zh="陳伯", account_patient_id="P0001", relation="father"),
+    )
+    member = await repo.execute("SELECT * FROM family_members WHERE patient_id = 'P0001'", fetch_one=True)
+    assert member["relation"] == "father"
+    assert member["name_zh"] == "陳伯"
+
+    patient = await repo.execute(
+        "SELECT * FROM patients WHERE patient_id = ?", (result["patient_id"],), fetch_one=True
+    )
+    assert json.loads(patient["reading_aliases"])["linked_member_id"] == member["member_id"]
+
+
+@pytest.mark.asyncio
+async def test_create_patient_standalone_and_phone_conflict(repo):
+    """Standalone profile needs no account; a duplicate phone is rejected."""
+    from fastapi import HTTPException
+    from app.api.staff import _create_patient_with_link
+
+    await _seed_account(repo)
+
+    result = await _create_patient_with_link(
+        _deps(repo), _create_req(name_zh="獨立用戶", phone="69998888")
+    )
+    assert result["member_id"] is None
+    fam = await repo.execute(
+        "SELECT * FROM family_members WHERE patient_id = ?", (result["patient_id"],), fetch_one=True
+    )
+    assert fam is None
+
+    with pytest.raises(HTTPException) as exc:
+        await _create_patient_with_link(_deps(repo), _create_req(name_zh="撞號", phone="61234567"))
+    assert exc.value.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_create_patient_requires_name(repo):
+    from fastapi import HTTPException
+    from app.api.staff import _create_patient_with_link
+
+    await _seed_account(repo)
+    with pytest.raises(HTTPException) as exc:
+        await _create_patient_with_link(_deps(repo), _create_req())
+    assert exc.value.status_code == 400
+

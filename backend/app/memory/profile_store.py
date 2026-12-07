@@ -20,6 +20,7 @@ class FamilyMember(BaseModel):
     spelling_note: str | None = None
     reading_aliases: dict[str, str] = {}
     proxy_confirmed_at: str | None = None
+    relation_label: str | None = None  # 外公/外婆 … for relations the enum cannot express
 
 
 class PatientContext(BaseModel):
@@ -79,7 +80,7 @@ class PatientContext(BaseModel):
                 "sibling": "兄弟姐妹",
                 "other": "家人",
             }
-            relation_text = relation_names.get(member.relation, member.relation)
+            relation_text = member.relation_label or relation_names.get(member.relation, member.relation)
 
             name_parts = []
             if member.name_zh:
@@ -199,6 +200,7 @@ class ProfileStore:
                 spelling_note=row["spelling_note"],
                 reading_aliases=json.loads(row["reading_aliases"]) if row["reading_aliases"] else {},
                 proxy_confirmed_at=row["proxy_confirmed_at"],
+                relation_label=row["relation_label"] if "relation_label" in row.keys() else None,
             )
             for row in family_rows
         ]

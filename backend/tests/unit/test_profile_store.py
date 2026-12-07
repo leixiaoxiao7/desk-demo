@@ -29,6 +29,19 @@ async def test_get_context_not_found(store):
     assert result is None
 
 
+def test_facts_use_relation_label():
+    """A member labelled 外公 shows as 外公, not the generic 家人, in facts."""
+    from app.memory.profile_store import FamilyMember, PatientContext
+
+    ctx = PatientContext(
+        patient_id="P0001",
+        phone="61234567",
+        family=[FamilyMember(member_id="F0001", relation="other", name_zh="肖小", relation_label="外公")],
+    )
+    texts = [text for _, text in ctx.facts()]
+    assert any(t.startswith("外公：肖小") for t in texts)
+
+
 @pytest.mark.asyncio
 async def test_get_context_basic_patient(store, repo):
     """Load basic patient without family."""

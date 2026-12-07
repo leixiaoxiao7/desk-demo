@@ -170,6 +170,13 @@ class Repository:
         except sqlite3.OperationalError:
             pass  # Column already exists
 
+        # Display label for relations the fixed enum cannot express (外公/外婆
+        # … stored on top of relation='other'). NULL → fall back to the enum map.
+        try:
+            await self.execute("ALTER TABLE family_members ADD COLUMN relation_label TEXT")
+        except sqlite3.OperationalError:
+            pass  # Column already exists
+
         try:
             await self.execute("ALTER TABLE messages ADD COLUMN sender_type TEXT NOT NULL DEFAULT 'ai'")
         except sqlite3.OperationalError:
@@ -318,14 +325,15 @@ class Repository:
         reading_aliases: dict[str, str],
         proxy_confirmed_at: str | None,
         created_at: str,
+        relation_label: str | None = None,
     ) -> None:
         """Insert a family member record."""
         await self.execute(
             """
             INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
                                         spelling_note, reading_aliases, proxy_confirmed_at,
-                                        created_at, updated_at)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                                        created_at, updated_at, relation_label)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 member_id,
@@ -338,6 +346,7 @@ class Repository:
                 proxy_confirmed_at,
                 created_at,
                 created_at,
+                relation_label,
             ),
         )
 

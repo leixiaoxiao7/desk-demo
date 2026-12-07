@@ -420,6 +420,199 @@ async def _push_patient_update_to_sessions(patient_id: str, deps) -> None:
 
 
 # ====================
+# Patient registration (profile + optional household link)
+# ====================
+
+_FAMILY_RELATIONS = frozenset({"mother", "father", "son", "daughter", "spouse", "sibling", "other"})
+
+_COMPOUND_SURNAMES = ("歐陽", "欧阳", "司徒", "上官", "諸葛", "诸葛", "司馬", "司马")
+
+
+class CreatePatientRequest(BaseModel):
+    """Register a new patient profile, optionally linked to a known account."""
+
+    name_zh: str | None = None
+    name_en: str | None = None
+    preferred_call: str | None = None
+    phone: str | None = None  # optional for dependents sharing the account's number
+    lang_pref: str | None = None
+    account_patient_id: str | None = None  # link as a family member of this account
+    relation: str | None = None  # enum value; defaults to the member row's / "other"
+    relation_label: str | None = None  # 外公/外婆 … display label for relation='other'
+    member_id: str | None = None  # promote this existing family row to a full profile
+
+
+def _surname_zh(name_zh: str | None) -> str | None:
+    if not name_zh:
+        return None
+    for cs in _COMPOUND_SURNAMES:
+        if name_zh.startswith(cs):
+            return cs
+    return name_zh[0]
+
+
+async def _next_id(repo, table: str, column: str, prefix: str, start: int) -> str:
+    """Next zero-padded id (P0005 / F0004) — same scheme as ActionService."""
+    row = await repo.execute(f"SELECT {column} FROM {table} ORDER BY {column} DESC LIMIT 1", fetch_one=True)
+    num = int(row[column][1:]) + 1 if row else start
+    return f"{prefix}{num:04d}"
+
+
+async def _create_patient_with_link(deps, req: CreatePatientRequest) -> dict[str, Any]:
+    """Create a patients row; when account_patient_id is given, also create or
+    reuse the account's family_members row and link the new profile to it.
+
+    member_id promotes an existing family row (e.g. a voice-saved 家属) to a
+    full profile. Phone is optional for dependents who share the account's
+    number — a non-numeric placeholder keeps the UNIQUE constraint satisfied
+    and can never collide with real phone searches.
+    """
+    repo = deps.repo
+    now_iso = clock.now().isoformat()
+
+    member = None
+    if req.member_id:
+        if not req.account_patient_id:
+            raise HTTPException(status_code=400, detail="member_id requires account_patient_id")
+        member = await repo.execute(
+            "SELECT * FROM family_members WHERE member_id = ? AND patient_id = ?",
+            (req.member_id, req.account_patient_id),
+            fetch_one=True,
+        )
+        if not member:
+            raise HTTPException(status_code=404, detail="Family member not found on this account")
+
+    name_zh = req.name_zh or (member.get("name_zh") if member else None)
+    name_en = req.name_en or (member.get("name_en") if member else None)
+    if not name_zh and not name_en:
+        raise HTTPException(status_code=400, detail="name_zh or name_en is required")
+
+    relation = None
+    if req.account_patient_id:
+        account = await repo.execute(
+            "SELECT patient_id FROM patients WHERE patient_id = ?", (req.account_patient_id,), fetch_one=True
+        )
+        if not account:
+            raise HTTPException(status_code=404, detail="Account patient not found")
+        relation = req.relation or (member.get("relation") if member else None) or "other"
+        if relation not in _FAMILY_RELATIONS:
+            raise HTTPException(status_code=400, detail=f"Invalid relation: {relation}")
+    elif req.relation or req.relation_label:
+        raise HTTPException(status_code=400, detail="relation requires account_patient_id")
+
+    if req.phone:
+        dup = await repo.execute("SELECT patient_id FROM patients WHERE phone = ?", (req.phone,), fetch_one=True)
+        if dup:
+            raise HTTPException(status_code=409, detail=f"Phone already registered to {dup['patient_id']}")
+
+    patient_id = await _next_id(repo, "patients", "patient_id", "P", 3)
+    phone = req.phone or f"M-{patient_id}"  # placeholder: reached via the account's number
+
+    member_id = None
+    relation_label = req.relation_label
+    if req.account_patient_id:
+        if member:
+            member_id = member["member_id"]
+            # A promoted kinship placeholder (外公) keeps the term as its label.
+            previous_name = member.get("name_zh") or member.get("name_en")
+            if relation_label is None and kinship_relation(previous_name):
+                relation_label = previous_name.strip()
+            await repo.execute(
+                """UPDATE family_members
+                   SET relation = ?, relation_label = COALESCE(?, relation_label),
+                       name_zh = ?, name_en = ?, updated_at = ?
+                   WHERE member_id = ?""",
+                (relation, relation_label, name_zh, name_en, now_iso, member_id),
+            )
+        else:
+            existing = await repo.execute(
+                "SELECT member_id FROM family_members WHERE patient_id = ? AND (name_zh = ? OR name_en = ?)",
+                (req.account_patient_id, name_zh or "", name_en or ""),
+                fetch_one=True,
+            )
+            if existing:
+                member_id = existing["member_id"]
+                await repo.execute(
+                    "UPDATE family_members"
+                    " SET relation = ?, relation_label = COALESCE(?, relation_label), updated_at = ?"
+                    " WHERE member_id = ?",
+                    (relation, relation_label, now_iso, member_id),
+                )
+            else:
+                member_id = await _next_id(repo, "family_members", "member_id", "F", 2)
+                await repo.execute(
+                    """INSERT INTO family_members (member_id, patient_id, relation, name_zh, name_en,
+                                                   spelling_note, reading_aliases, needs_name_review,
+                                                   proxy_confirmed_at, created_at, updated_at, relation_label)
+                       VALUES (?, ?, ?, ?, ?, NULL, '{}', 0, ?, ?, ?, ?)""",
+                    (
+                        member_id, req.account_patient_id, relation, name_zh, name_en,
+                        now_iso, now_iso, now_iso, relation_label,
+                    ),
+                )
+
+    await repo.insert_patient(
+        patient_id=patient_id,
+        phone=phone,
+        name_zh=name_zh,
+        name_en=name_en,
+        surname_zh=_surname_zh(name_zh),
+        surname_en=name_en.split()[0] if name_en else None,
+        preferred_call=req.preferred_call,
+        spelling_note=None,
+        reading_aliases={"linked_member_id": member_id} if member_id else {},
+        lang_pref=req.lang_pref,
+        consent_memory=False,
+        created_at=now_iso,
+    )
+
+    await repo.execute(
+        """INSERT INTO action_log (action_id, version, kind, session_id, payload_hash, result_json, created_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?)""",
+        (
+            f"staff_create_{patient_id}",
+            1,
+            "staff_create_patient",
+            "staff",
+            "staff",
+            json.dumps(
+                {
+                    "patient_id": patient_id,
+                    "name_zh": name_zh,
+                    "account_patient_id": req.account_patient_id,
+                    "relation": relation,
+                    "relation_label": relation_label,
+                    "member_id": member_id,
+                },
+                ensure_ascii=False,
+            ),
+            now_iso,
+        ),
+    )
+
+    return {"ok": True, "patient_id": patient_id, "member_id": member_id}
+
+
+@router.post("/api/staff/patients")
+async def create_patient(request: CreatePatientRequest) -> dict[str, Any]:
+    """Register a new patient profile, optionally linked as family of a known account.
+
+    Returns {ok, patient_id, member_id?, detail} where detail is the same
+    payload as GET /api/staff/patients/{patient_id}.
+    """
+    deps = get_deps()
+    try:
+        result = await _create_patient_with_link(deps, request)
+        detail = await _patient_staff_detail(deps, result["patient_id"])
+        return {**result, "detail": detail}
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to create patient: {e}", exc_info=True)
+        raise HTTPException(status_code=500, detail="Failed to create patient")
+
+
+# ====================
 # Appointment endpoints
 # ====================
 
@@ -800,7 +993,7 @@ async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] |
         return None
 
     fm = await deps.repo.execute(
-        "SELECT member_id, patient_id, relation, name_zh, name_en FROM family_members WHERE member_id = ?",
+        "SELECT member_id, patient_id, relation, relation_label, name_zh, name_en FROM family_members WHERE member_id = ?",
         (member_id,),
         fetch_one=True,
     )
@@ -816,7 +1009,7 @@ async def _household_link(deps, patient_row: dict[str, Any]) -> dict[str, Any] |
         return None
 
     rel = fm["relation"]
-    rel_zh = _RELATION_ZH.get(rel, rel)
+    rel_zh = fm.get("relation_label") or _RELATION_ZH.get(rel, rel)
     acc_name = acc.get("preferred_call") or acc.get("name_zh") or acc["patient_id"]
     return {
         "account_patient_id": acc["patient_id"],
@@ -878,7 +1071,7 @@ async def _proxy_contacts_full(deps, patient_row: dict[str, Any]) -> tuple[list[
     seen: set[str] = set()
 
     fam_rows = await deps.repo.execute(
-        "SELECT member_id, relation, name_zh, name_en FROM family_members"
+        "SELECT member_id, relation, relation_label, name_zh, name_en FROM family_members"
         " WHERE patient_id = ? ORDER BY created_at",
         (pid,),
         fetch_all=True,
@@ -890,7 +1083,7 @@ async def _proxy_contacts_full(deps, patient_row: dict[str, Any]) -> tuple[list[
         seen.add(name)
         rel = m.get("relation") or "other"
         contacts.append(
-            {"name": name, "relation_label": _RELATION_ZH.get(rel, rel), "source": "family"}
+            {"name": name, "relation_label": m.get("relation_label") or _RELATION_ZH.get(rel, rel), "source": "family"}
         )
 
     own_names = {n for n in (patient_row.get("name_zh"), patient_row.get("name_en")) if n}
@@ -1001,10 +1194,11 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
             "link_id": fm["member_id"],
             "kind": "family_profile",
             "relation": fm["relation"],
+            "relation_label": fm.get("relation_label"),
             "name": fm.get("name_zh") or fm.get("name_en") or "未命名",
             "member_id": fm["member_id"],
         }
-        # Link son/daughter profile row when seeded (e.g. P0003 ↔ F0001)
+        # Link the dependent's own profile row when one exists (e.g. P0003 ↔ F0001)
         dep = await deps.repo.execute(
             """SELECT patient_id FROM patients
                WHERE reading_aliases LIKE ?""",
@@ -1013,6 +1207,7 @@ async def _patient_staff_detail(deps, patient_id: str) -> dict[str, Any]:
         )
         if dep:
             link_entry["linked_patient_id"] = dep["patient_id"]
+            fm["linked_patient_id"] = dep["patient_id"]
         links.append(link_entry)
 
     seen_proxy: set[tuple[str, str]] = set()

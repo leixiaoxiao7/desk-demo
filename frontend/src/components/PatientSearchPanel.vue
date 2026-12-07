@@ -21,6 +21,37 @@
       >
         清除
       </button>
+      <button type="button" class="create-btn" @click="toggleCreate">
+        ＋ 登记新用户
+      </button>
+    </div>
+
+    <!-- 新用户登记：建 profile，可同时挂靠账户并标注关系 -->
+    <div v-if="showCreate" class="create-panel">
+      <div class="create-grid">
+        <input v-model="createNameZh" type="text" class="form-input" placeholder="姓名 *" />
+        <input v-model="createNameEn" type="text" class="form-input" placeholder="英文名" />
+        <input v-model="createCall" type="text" class="form-input" placeholder="常用称呼" />
+        <input v-model="createPhone" type="text" class="form-input" placeholder="电话（选填；与账户共用则留空）" />
+        <select v-model="createAccountId" class="form-select">
+          <option value="">不挂靠账户（独立用户）</option>
+          <option v-for="p in patients" :key="p.patient_id" :value="p.patient_id">
+            挂靠：{{ displayListName(p) }}（{{ p.patient_id }}）
+          </option>
+        </select>
+        <select v-if="createAccountId" v-model="createRelation" class="form-select">
+          <option v-for="opt in RELATION_OPTIONS" :key="opt.value" :value="opt.value">
+            {{ opt.label }}
+          </option>
+        </select>
+      </div>
+      <div class="create-actions">
+        <button type="button" class="mini-btn primary" :disabled="createBusy" @click="submitCreate">
+          {{ createBusy ? '登记中…' : '确认登记' }}
+        </button>
+        <button type="button" class="mini-btn" @click="showCreate = false">取消</button>
+        <span v-if="createError" class="form-error">{{ createError }}</span>
+      </div>
     </div>
 
     <div class="split">
@@ -51,7 +82,7 @@
                 <span class="row-name">{{ displayListName(p) }}</span>
                 <span v-if="p.preferred_call" class="row-call">称呼：{{ p.preferred_call }}</span>
                 <span class="row-sub">
-                  电话 {{ p.phone || '—' }} · 档案号 {{ p.patient_id }}
+                  电话 {{ formatPhone(p.phone) }} · 档案号 {{ p.patient_id }}
                 </span>
                 <span v-if="p.household_summary" class="row-household">
                   与 {{ p.household_summary }}
@@ -120,7 +151,7 @@
               </div>
               <div class="info-item">
                 <span class="label">联系电话</span>
-                <span class="value phone">{{ detail.patient.phone || '—' }}</span>
+                <span class="value phone">{{ formatPhone(detail.patient.phone) }}</span>
               </div>
               <div class="info-item">
                 <span class="label">语言偏好</span>
@@ -161,7 +192,7 @@
                   >
                     <span class="connector" />
                     <div class="node related" :class="link.kind">
-                      <span class="node-tag">{{ formatRelation(link.relation) }}</span>
+                      <span class="node-tag">{{ relationText(link.relation, link.relation_label) }}</span>
                       <span class="node-name">{{ link.name }}</span>
                       <span class="node-meta">
                         <template v-if="link.kind === 'household_account'">登记账户</template>
@@ -187,9 +218,54 @@
 
             <ul v-if="detail.family.length" class="family-table">
               <li v-for="fm in detail.family" :key="fm.member_id">
-                <span class="relation-badge">{{ formatRelation(fm.relation) }}</span>
-                <span>{{ fm.name_zh || fm.name_en || '未命名' }}</span>
-                <span class="fm-id">{{ fm.member_id }}</span>
+                <div v-if="promoteTarget === fm.member_id" class="promote-form">
+                  <span class="promote-title">
+                    为 {{ fm.name_zh || fm.name_en || '未命名' }} 建立档案
+                  </span>
+                  <select v-model="promoteRelation" class="form-select">
+                    <option v-for="opt in RELATION_OPTIONS" :key="opt.value" :value="opt.value">
+                      {{ opt.label }}
+                    </option>
+                  </select>
+                  <input
+                    v-model="promotePhone"
+                    type="text"
+                    class="form-input"
+                    placeholder="电话（选填，默认共用账户号码）"
+                  />
+                  <button
+                    type="button"
+                    class="mini-btn primary"
+                    :disabled="promoteBusy"
+                    @click="submitPromote(fm)"
+                  >
+                    {{ promoteBusy ? '建档中…' : '确认建档' }}
+                  </button>
+                  <button type="button" class="mini-btn" @click="promoteTarget = null">取消</button>
+                  <span v-if="promoteError" class="form-error">{{ promoteError }}</span>
+                </div>
+                <template v-else>
+                  <span class="relation-badge">{{ relationText(fm.relation, fm.relation_label) }}</span>
+                  <span>{{ fm.name_zh || fm.name_en || '未命名' }}</span>
+                  <button
+                    v-if="fm.linked_patient_id"
+                    type="button"
+                    class="link-btn"
+                    @click.stop="selectPatient(fm.linked_patient_id)"
+                  >
+                    档案 {{ fm.linked_patient_id }}
+                  </button>
+                  <button
+                    v-else
+                    type="button"
+                    class="mini-btn outline"
+                    title="为该家属建立独立档案（显示在左侧列表）"
+                    @click="startPromote(fm)"
+                  >
+                    建档
+                  </button>
+                  <span class="fm-id">{{ fm.member_id }}</span>
+                </template>
               </li>
             </ul>
           </div>
@@ -259,8 +335,10 @@ interface PatientDetail {
   family: Array<{
     member_id: string;
     relation: string;
+    relation_label?: string | null;
     name_zh: string | null;
     name_en: string | null;
+    linked_patient_id?: string;
   }>;
   appointments: Array<{
     ref: string;
@@ -285,6 +363,7 @@ interface PatientDetail {
       link_id: string;
       kind: string;
       relation: string;
+      relation_label?: string | null;
       name: string;
       member_id?: string;
       linked_patient_id?: string;
@@ -332,6 +411,137 @@ function formatRelation(relation: string): string {
     other: '其他',
   };
   return map[relation] || relation;
+}
+
+// 关系标注选项：枚举关系 + 祖辈等用 other + 中文标注（如 外公）表达
+const RELATION_OPTIONS = [
+  { value: 'mother', label: '母亲' },
+  { value: 'father', label: '父亲' },
+  { value: 'spouse', label: '配偶' },
+  { value: 'son', label: '儿子' },
+  { value: 'daughter', label: '女儿' },
+  { value: 'sibling', label: '兄弟姐妹' },
+  { value: 'other:外公', label: '外公' },
+  { value: 'other:外婆', label: '外婆' },
+  { value: 'other:爷爷', label: '爷爷' },
+  { value: 'other:奶奶', label: '奶奶' },
+  { value: 'other', label: '其他' },
+];
+
+function parseRelation(v: string): { relation: string; relation_label: string | null } {
+  if (v.startsWith('other:')) return { relation: 'other', relation_label: v.slice(6) };
+  return { relation: v, relation_label: null };
+}
+
+function relationText(relation: string, label?: string | null): string {
+  return label || formatRelation(relation);
+}
+
+// 挂靠家属可能共用账户电话，档案里存的是非数字占位号，不展示
+function formatPhone(phone: string | null | undefined): string {
+  return phone && /^\d{6,}$/.test(phone) ? phone : '—';
+}
+
+type FamilyRow = PatientDetail['family'][number];
+
+// 家属建档（F 行 → 独立 P 档案）
+const promoteTarget = ref<string | null>(null);
+const promoteRelation = ref('other');
+const promotePhone = ref('');
+const promoteBusy = ref(false);
+const promoteError = ref<string | null>(null);
+
+function startPromote(fm: FamilyRow) {
+  promoteTarget.value = fm.member_id;
+  promoteRelation.value = fm.relation_label ? `other:${fm.relation_label}` : fm.relation || 'other';
+  promotePhone.value = '';
+  promoteError.value = null;
+}
+
+async function submitPromote(fm: FamilyRow) {
+  if (!detail.value || promoteBusy.value) return;
+  promoteBusy.value = true;
+  promoteError.value = null;
+  try {
+    const { relation, relation_label } = parseRelation(promoteRelation.value);
+    const res = await fetch(`${BASE_URL}/api/staff/patients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        member_id: fm.member_id,
+        account_patient_id: detail.value.patient.patient_id,
+        relation,
+        relation_label,
+        phone: promotePhone.value.trim() || null,
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    promoteTarget.value = null;
+    await fetchList();
+    await selectPatient(payload.patient_id);
+  } catch (e: unknown) {
+    promoteError.value = `建档失败: ${e}`;
+  } finally {
+    promoteBusy.value = false;
+  }
+}
+
+// 新用户登记（可挂靠账户并标注关系）
+const showCreate = ref(false);
+const createNameZh = ref('');
+const createNameEn = ref('');
+const createCall = ref('');
+const createPhone = ref('');
+const createAccountId = ref('');
+const createRelation = ref('other');
+const createBusy = ref(false);
+const createError = ref<string | null>(null);
+
+function toggleCreate() {
+  showCreate.value = !showCreate.value;
+  if (showCreate.value) {
+    createAccountId.value = selectedId.value || '';
+    createError.value = null;
+  }
+}
+
+async function submitCreate() {
+  if (createBusy.value) return;
+  if (!createNameZh.value.trim() && !createNameEn.value.trim()) {
+    createError.value = '请填写姓名或英文名';
+    return;
+  }
+  createBusy.value = true;
+  createError.value = null;
+  try {
+    const linking = Boolean(createAccountId.value);
+    const res = await fetch(`${BASE_URL}/api/staff/patients`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        name_zh: createNameZh.value.trim() || null,
+        name_en: createNameEn.value.trim() || null,
+        preferred_call: createCall.value.trim() || null,
+        phone: createPhone.value.trim() || null,
+        account_patient_id: createAccountId.value || null,
+        ...(linking ? parseRelation(createRelation.value) : {}),
+      }),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const payload = await res.json();
+    showCreate.value = false;
+    createNameZh.value = '';
+    createNameEn.value = '';
+    createCall.value = '';
+    createPhone.value = '';
+    await fetchList();
+    await selectPatient(payload.patient_id);
+  } catch (e: unknown) {
+    createError.value = `登记失败: ${e}`;
+  } finally {
+    createBusy.value = false;
+  }
 }
 
 function formatLang(lang: string): string {
@@ -769,6 +979,116 @@ onMounted(async () => {
   font-size: 0.68rem;
   color: #0f766e;
   margin-top: 0.15rem;
+}
+
+.create-btn {
+  padding: 0.55rem 0.9rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  background: #fff;
+  color: #0f766e;
+  border: 1px solid #0f766e;
+  border-radius: 0.5rem;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.create-btn:hover {
+  background: #ecf7f4;
+}
+
+.create-panel {
+  padding: 0.75rem 1rem;
+  background: #f0fdfa;
+  border-bottom: 1px solid #dce8e5;
+}
+
+.create-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 0.5rem;
+}
+
+.form-input,
+.form-select {
+  padding: 0.5rem 0.7rem;
+  font-size: 0.82rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.5rem;
+  outline: none;
+  background: #fff;
+}
+
+.form-input:focus,
+.form-select:focus {
+  border-color: #0f766e;
+  box-shadow: 0 0 0 3px rgba(15, 118, 110, 0.12);
+}
+
+.create-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: 0.6rem;
+}
+
+.mini-btn {
+  padding: 0.35rem 0.8rem;
+  font-size: 0.72rem;
+  font-weight: 600;
+  border: 1px solid #cbd5e1;
+  border-radius: 0.45rem;
+  background: #fff;
+  color: #546e68;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.mini-btn.primary {
+  background: #0f766e;
+  border-color: #0f766e;
+  color: #fff;
+}
+
+.mini-btn.primary:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.mini-btn.outline {
+  border-color: #99f6e4;
+  color: #0f766e;
+}
+
+.mini-btn.outline:hover {
+  background: #ecf7f4;
+}
+
+.form-error {
+  font-size: 0.72rem;
+  color: #c53030;
+}
+
+.promote-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  padding: 0.35rem 0;
+}
+
+.promote-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: #173d37;
+  margin-right: 0.25rem;
+}
+
+.promote-form .form-input,
+.promote-form .form-select {
+  padding: 0.35rem 0.55rem;
+  font-size: 0.75rem;
 }
 
 .pref-list {
