@@ -9,6 +9,7 @@ from pydantic import BaseModel
 
 from app import clock
 from app.domain.repo import Repository
+from app.domain.schedule import normalize_start
 from app.protocol.errors import DomainError, ErrorCode
 from app.protocol.views import ActionLine, ActionView
 
@@ -72,9 +73,11 @@ class ActionService:
         if not doctor_id or not start:
             raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing doctor_id or start")
 
-        # Rule 9: slot must be in session.offered_slots
-        slot_key = (doctor_id, start)
-        if slot_key not in session.offered_slots:
+        # Rule 9: slot must be in session.offered_slots (normalize both
+        # sides: offered slots and payloads may differ in seconds/tz form)
+        slot_key = (doctor_id, normalize_start(start))
+        offered = {(doc, normalize_start(s)) for doc, s in session.offered_slots}
+        if slot_key not in offered:
             raise DomainError(
                 ErrorCode.SLOT_NOT_OFFERED,
                 f"Slot {doctor_id} at {start} was not offered in this session",
@@ -119,9 +122,10 @@ class ActionService:
         if not ref or not start or not old_start or not doctor_id:
             raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "Missing ref, start, old_start, or doctor_id")
 
-        # Rule 9: slot must be in session.offered_slots
-        slot_key = (doctor_id, start)
-        if slot_key not in session.offered_slots:
+        # Rule 9: slot must be in session.offered_slots (normalized, see above)
+        slot_key = (doctor_id, normalize_start(start))
+        offered = {(doc, normalize_start(s)) for doc, s in session.offered_slots}
+        if slot_key not in offered:
             raise DomainError(
                 ErrorCode.SLOT_NOT_OFFERED,
                 f"Slot {doctor_id} at {start} was not offered in this session",
@@ -247,6 +251,7 @@ class ActionService:
         # Check expiration
         if pending.is_expired(now_dt):
             pending.status = "expired"
+            pending.view.status = "expired"
             raise DomainError(ErrorCode.ACTION_EXPIRED, "Action has expired")
 
         # Execute based on kind
@@ -262,11 +267,13 @@ class ActionService:
             elif pending.kind == "reschedule":
                 await self._execute_reschedule(session, pending, now_dt)
 
-            result = {"ok": True, "kind": pending.kind, "view": pending.view.model_dump()}
             pending.status = "executed"
+            pending.view.status = "executed"
+            result = {"ok": True, "kind": pending.kind, "view": pending.view.model_dump()}
         except DomainError as e:
-            result = {"ok": False, "kind": pending.kind, "error_code": e.code}
             pending.status = "failed"
+            pending.view.status = "failed"
+            result = {"ok": False, "kind": pending.kind, "error_code": e.code}
             # Re-raise so caller can handle
             raise
 
@@ -320,9 +327,14 @@ class ActionService:
         doctor_id = payload["doctor_id"]
         start = payload["start"]
 
+        # Canonical "YYYY-MM-DDTHH:MM" form for comparison and storage;
+        # legacy rows may carry seconds/tz, so normalize both sides.
+        start = normalize_start(start)
+
         # Check if slot is already taken
         booked = await self.repo.get_booked_slots()
-        if (doctor_id, start) in booked:
+        booked_set = {(doc, normalize_start(s)) for doc, s in booked}
+        if (doctor_id, start) in booked_set:
             raise DomainError(ErrorCode.SLOT_TAKEN, f"Slot {doctor_id} at {start} is now taken")
 
         # Generate ref
@@ -405,11 +417,13 @@ class ActionService:
         if now_dt + timedelta(minutes=cutoff_minutes) >= old_start_dt:
             raise DomainError(ErrorCode.CANCEL_TOO_LATE, "Too late to reschedule (less than 2 hours before)")
 
-        # Verify new slot is still available (excluding this appointment's current slot)
+        # Verify new slot is still available (excluding this appointment's
+        # current slot). Normalize both sides to "YYYY-MM-DDTHH:MM" (see
+        # _execute_book).
+        new_start = normalize_start(new_start)
         booked = await self.repo.get_booked_slots()
-        # Remove the current slot from booked set (since we're moving this appointment)
-        current_slot = (appt["doctor_id"], appt["start"])
-        booked_filtered = set(booked) - {current_slot}
+        current_slot = (appt["doctor_id"], normalize_start(appt["start"]))
+        booked_filtered = {(doc, normalize_start(s)) for doc, s in booked} - {current_slot}
 
         if (new_doctor_id, new_start) in booked_filtered:
             raise DomainError(ErrorCode.SLOT_TAKEN, f"Slot {new_doctor_id} at {new_start} is now taken")
@@ -598,14 +612,25 @@ class ActionService:
             raise DomainError(ErrorCode.ACTION_NOT_FOUND, "Action not found")
 
         pending.status = "cancelled"
+        pending.view.status = "cancelled"
         return pending
 
     def get_pending(self, session_id: str) -> PendingAction | None:
         """Get pending action for session, checking expiration."""
         pending = self._pending.get(session_id)
-        if pending and pending.is_expired(clock.now()):
+        if pending and pending.status == "pending" and pending.is_expired(clock.now()):
             pending.status = "expired"
+            pending.view.status = "expired"
         return pending
+
+    def discard(self, session_id: str) -> None:
+        """Drop the stored action for a session (e.g. after reporting expiry).
+
+        Idempotent confirm results still come from action_log; this only
+        clears the in-memory slot so a stale card stops intercepting the
+        caller's later "好".
+        """
+        self._pending.pop(session_id, None)
 
     async def _generate_patient_id(self) -> str:
         """Generate next patient ID."""

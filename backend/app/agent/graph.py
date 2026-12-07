@@ -51,9 +51,26 @@ async def load_context(state: GraphState, config: RunnableConfig) -> dict:
     turn = config["configurable"]["turn"]
     deps = config["configurable"]["deps"]
 
+    # Load the live pending action from the ActionService (the source of
+    # truth). session.pending is never populated on the server, so without
+    # this the PENDING ACTION prompt block was always "(none)" and the model
+    # could not see the card awaiting the caller's confirmation. Anonymous
+    # callers can hold a pending booking too, so this runs before the
+    # patient_id early return.
+    pending = None
+    action_service = getattr(deps, "action_service", None)
+    if action_service is not None:
+        pa = action_service.get_pending(turn.session.session_id)
+        if pa is not None and pa.status == "pending":
+            pending = _pending_prompt_summary(
+                pa,
+                getattr(deps, "clinic_data", None) or {},
+                state.get("reply_lang", "yue"),
+            )
+
     patient_id = turn.session.patient_id
     if not patient_id:
-        return {"patient": None, "memories": [], "pending": None}
+        return {"patient": None, "memories": [], "pending": pending}
 
     start_ms = int(time.time() * 1000)
 
@@ -103,17 +120,53 @@ async def load_context(state: GraphState, config: RunnableConfig) -> dict:
 
         turn.speech.set_lexicon(Lexicon.build(_get_clinic(), patient))
 
-    # Load pending action
-    pending = None
-    if turn.session.pending:
-        pending = turn.session.pending
-
     end_ms = int(time.time() * 1000)
     turn.trace.spans.append(Span(name="load_context", start_ms=start_ms, dur_ms=end_ms - start_ms, ok=True))
 
     turn.trace.memory["hits"] = [m.label for m in memories]
 
     return {"patient": patient, "memories": memories, "pending": pending}
+
+
+def _pending_prompt_summary(pa, clinic_data: dict, lang: str) -> dict:
+    """Build the PENDING ACTION prompt summary for a live PendingAction.
+
+    Matches the keys prompts._build_pending_block reads per action kind.
+    """
+    def doctor_name(doctor_id: str | None) -> str:
+        for doc in clinic_data.get("doctors", []):
+            if doc.get("id") == doctor_id:
+                names = doc.get("name", {})
+                return names.get(lang) or names.get("yue") or names.get("en") or (doctor_id or "")
+        return doctor_id or ""
+
+    payload = pa.payload
+    summary: dict = {"kind": pa.kind, "version": pa.version}
+    if pa.kind == "book":
+        summary.update({
+            "patient_name": payload.get("patient_name", ""),
+            "doctor_name": doctor_name(payload.get("doctor_id")),
+            "start": payload.get("start", ""),
+            "service_id": payload.get("service_id", ""),
+        })
+    elif pa.kind == "reschedule":
+        summary.update({
+            "ref": payload.get("ref", ""),
+            "old_start": payload.get("old_start", ""),
+            "start": payload.get("start", ""),
+            "doctor_name": doctor_name(payload.get("doctor_id")),
+        })
+    elif pa.kind == "cancel":
+        summary["ref"] = payload.get("ref", "")
+    elif pa.kind == "profile_update":
+        summary.update({
+            "target": payload.get("target", "self"),
+            "name": payload.get("name", ""),
+        })
+    elif pa.kind == "forget":
+        # The payload carries item_id; the human-readable text is on the view.
+        summary["text"] = pa.view.lines[0].value if pa.view.lines else ""
+    return summary
 
 
 # ====================
@@ -139,6 +192,12 @@ async def route(state: GraphState, config: RunnableConfig) -> dict:
         last_skill=turn.session.last_skill,
         is_short=is_short(state["user_text"]),
         offered_slots=bool(getattr(turn.session, "offered_slots", None)),
+        last_service_skill=turn.session.last_service_skill,
+        service_skill_age=(
+            turn.turn_no - turn.session.last_service_turn
+            if turn.session.last_service_skill
+            else None
+        ),
     ))
 
     end_ms = int(time.time() * 1000)
@@ -408,6 +467,12 @@ async def finalize(state: GraphState, config: RunnableConfig) -> dict:
         # Update last_skill
         turn.session.last_skill = state.get("skill")
 
+    # Track service-flow continuity for the router's final fallback.
+    from app.agent.router import SERVICE_SKILLS
+    if state.get("skill") in SERVICE_SKILLS:
+        turn.session.last_service_skill = state.get("skill")
+        turn.session.last_service_turn = turn.turn_no
+
     # Mark memory write eligibility
     turn.memory_write_eligible = memory_write_allowed(state, turn)
 
@@ -505,6 +570,19 @@ def build_messages(state: GraphState, turn, deps, skill_spec, history=None) -> l
     return messages
 
 
+def _redact_tool_args(args) -> dict:
+    """Copy tool args for the persisted trace, masking phone numbers."""
+    if not isinstance(args, dict):
+        return {}
+    redacted = {}
+    for key, value in args.items():
+        if isinstance(value, str) and "phone" in key.lower():
+            redacted[key] = f"***{value[-4:]}" if len(value) >= 4 else "***"
+        else:
+            redacted[key] = value
+    return redacted
+
+
 async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, deps) -> list[Any]:
     """Dispatch tool calls per §7.7 rules 1-9.
 
@@ -525,6 +603,17 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
     for call in calls:
         span_start = int(time.time() * 1000)
 
+        def _note(ok: bool, error_code: str | None) -> None:
+            # Persist per-call detail (args redacted) so production failures
+            # are diagnosable from the traces table alone.
+            turn.trace.tool_calls.append({
+                "name": call.name,
+                "args": _redact_tool_args(call.arguments),
+                "ok": ok,
+                "error_code": error_code,
+                "ms": int(time.time() * 1000) - span_start,
+            })
+
         # Emit tool_started
         await turn.emit("tool_started", {"name": call.name, "call_id": call.id})
 
@@ -537,6 +626,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
         if call.name not in allowed_tools:
             result = ToolResult(ok=False, content=json_error("UNKNOWN_TOOL", "Tool not available in this skill"))
             results.append(result)
+            _note(False, "UNKNOWN_TOOL")
             await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False})
             continue
 
@@ -545,6 +635,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
         if not tool_impl:
             result = ToolResult(ok=False, content=json_error("UNKNOWN_TOOL", "Tool not found"))
             results.append(result)
+            _note(False, "UNKNOWN_TOOL")
             await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False})
             continue
 
@@ -555,6 +646,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
                 if action_proposed:
                     result = ToolResult(ok=False, content=json_error("ONE_ACTION_PER_TURN", "Only one action per turn"))
                     results.append(result)
+                    _note(False, "ONE_ACTION_PER_TURN")
                     await turn.emit("tool_finished", {"name": call.name, "call_id": call.id, "ok": False})
                     continue
                 action_proposed = True
@@ -563,6 +655,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
             tool_result = await tool_impl(call.arguments, turn, deps)
             result = ToolResult(ok=True, content=json.dumps(tool_result, ensure_ascii=False), data=tool_result)
             results.append(result)
+            _note(True, None)
 
             span_end = int(time.time() * 1000)
             turn.trace.spans.append(Span(
@@ -577,6 +670,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
         except DomainError as e:
             result = ToolResult(ok=False, content=json_error(e.code, e.message))
             results.append(result)
+            _note(False, e.code)
 
             span_end = int(time.time() * 1000)
             turn.trace.spans.append(Span(
@@ -593,6 +687,7 @@ async def dispatch_tools(calls: list[ToolCall], allowed_tools: list[str], turn, 
             logger.exception(f"Tool {call.name} failed")
             result = ToolResult(ok=False, content=json_error("TOOL_FAILED", str(e)))
             results.append(result)
+            _note(False, "TOOL_FAILED")
 
             span_end = int(time.time() * 1000)
             turn.trace.spans.append(Span(

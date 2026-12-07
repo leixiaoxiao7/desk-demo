@@ -10,6 +10,18 @@ from app.domain.clinic import Clinic, Lang
 from app.protocol.errors import DomainError, ErrorCode
 
 
+def normalize_start(s: str) -> str:
+    """Normalize an ISO datetime string to canonical "YYYY-MM-DDTHH:MM".
+
+    Accepts naive or tz-aware ISO forms (with/without seconds, "T" or space
+    separator). All times in this system are clinic-local wall times, so the
+    wall clock is kept as-is and any timezone offset is dropped rather than
+    converted. Raises ValueError for unparseable input.
+    """
+    dt = datetime.fromisoformat(s.strip())
+    return dt.replace(tzinfo=None).strftime("%Y-%m-%dT%H:%M")
+
+
 @dataclass(frozen=True)
 class Slot:
     """Available appointment slot."""

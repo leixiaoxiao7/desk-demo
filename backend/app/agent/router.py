@@ -30,6 +30,12 @@ TERMINAL_ROUTES = {
     "handoff": "handoff_requested",
 }
 
+# Service-flow skills whose mid-flow utterances must not fall through to
+# clinic_faq: a caller giving a name or picking a time mid-booking is not
+# asking an FAQ. The final fallback continues the recent flow instead.
+SERVICE_SKILLS = frozenset({"booking", "manage_appointment", "profile"})
+FLOW_FALLBACK_MAX_AGE = 5  # turns
+
 
 # Pending action edit pattern per §7.5
 PENDING_EDIT = re.compile(
@@ -162,6 +168,8 @@ class RoutingContext:
     last_skill: str | None  # Previous turn's skill
     is_short: bool  # Whether text is short (from voice.language.is_short)
     offered_slots: bool = False  # True when find_available_slots offered slots awaiting a pick
+    last_service_skill: str | None = None  # Last booking/manage_appointment/profile skill
+    service_skill_age: int | None = None  # Turns since last_service_skill was routed
 
 
 class Router:
@@ -279,7 +287,14 @@ class Router:
             if llm_result:
                 return llm_result
 
-        # 5. Final fallback
+        # 5. Final fallback - continue an in-flight service flow if one was
+        # active recently; only genuine out-of-flow text lands in clinic_faq.
+        if (
+            ctx.last_service_skill
+            and ctx.service_skill_age is not None
+            and ctx.service_skill_age <= FLOW_FALLBACK_MAX_AGE
+        ):
+            return RouteResult(skill=ctx.last_service_skill, method="fallback")
         return RouteResult(skill="clinic_faq", method="fallback")
 
     def _pending_action_skill(self, action: dict) -> str:

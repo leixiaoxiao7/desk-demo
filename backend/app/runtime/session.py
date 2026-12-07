@@ -42,7 +42,16 @@ class SessionState:
     patient_id: str | None = None
     patient: Any = None  # PatientContext cached
     last_user_lang: Lang | None = None
+    # Language the caller explicitly asked the desk to use ("讲普通话").
+    # Sticky for the rest of the session until another explicit switch
+    # request; per-turn detection must not silently revert it.
+    requested_lang: Lang | None = None
     last_skill: str | None = None
+    # Last service-flow skill (booking/manage_appointment/profile) and the
+    # turn it was routed; the router's final fallback continues an in-flight
+    # flow instead of dropping mid-booking utterances into clinic_faq.
+    last_service_skill: str | None = None
+    last_service_turn: int = 0
     pending: Any = None  # ActionView if any
     offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
     human_takeover: bool = False  # True when human receptionist has taken over

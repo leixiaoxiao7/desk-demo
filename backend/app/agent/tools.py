@@ -330,14 +330,25 @@ def resolve_booking_party(
     """Fill patient_name and phone per booking SOP for self/family bookings.
 
     Returns (patient_name, phone, relation_for_payload).
+
+    The caller is the contact person: when the LLM omits phone (the booking
+    SOP tells it not to pass phone for self/family, and a voice caller cannot
+    recite a third party's number), fill it from the caller's profile.
     """
     from app.protocol.errors import DomainError, ErrorCode
 
     if for_whom == "other":
-        if not patient_name or not phone:
+        if not patient_name:
             raise DomainError(
                 ErrorCode.TOOL_ARGS_INVALID,
-                "patient_name and phone are required when for_whom is other",
+                "patient_name is required when for_whom is other",
+            )
+        if not phone and patient is not None:
+            phone = patient.phone
+        if not phone:
+            raise DomainError(
+                ErrorCode.TOOL_ARGS_INVALID,
+                "phone is required when for_whom is other; ask the caller for a contact number",
             )
         return patient_name, phone, None
 
@@ -361,10 +372,14 @@ def resolve_booking_party(
         return patient_name, phone, None
 
     if for_whom == "family":
+        if not relation and patient_name:
+            # Explicit name without relation: book as a generic family contact
+            # rather than failing a voice flow the caller cannot repair.
+            relation = "other"
         if not relation:
             raise DomainError(
                 ErrorCode.TOOL_ARGS_INVALID,
-                "relation is required when for_whom is family",
+                "relation is required when for_whom is family (mother/father/son/daughter/spouse/sibling/other)",
             )
         if not patient_name:
             matches = [m for m in patient.family if m.relation == relation]
@@ -494,10 +509,16 @@ class ToolRegistry:
 
     @staticmethod
     def _split_slot_start(slot_start: str | None) -> tuple[str, str]:
-        """Split 'YYYY-MM-DDTHH:MM' into (date, time) for readback vars."""
+        """Split 'YYYY-MM-DDTHH:MM' into (date, time) for readback vars.
+
+        The time part is normalized to HH:MM: runtime slots are tz-aware
+        isoformat ("2026-12-14T09:00:00+08:00"), and the readback must not
+        show or speak the seconds and offset.
+        """
         if not slot_start or "T" not in slot_start:
             return slot_start or "", ""
-        return tuple(slot_start.split("T", 1))  # type: ignore[return-value]
+        date_part, time_part = slot_start.split("T", 1)
+        return date_part, time_part[:5]
 
     @staticmethod
     def _new_view(kind: str, title: str, lines: list) -> "ActionView":
@@ -662,7 +683,7 @@ class ToolRegistry:
     async def _find_available_slots(self, args: dict, turn, deps) -> dict:
         """Find available appointment slots."""
         from datetime import datetime, time as dt_time
-        from app.domain.schedule import find_available
+        from app.domain.schedule import find_available, normalize_start
 
         # Get dependencies
         clinic_data = getattr(deps, "clinic_data", None)
@@ -720,6 +741,16 @@ class ToolRegistry:
                         branch_ids.append(branch.get("id"))
                         break
 
+        # Reject silently-degraded queries: an at_time without a date, or a
+        # date/time string we cannot parse, must surface as an explicit error
+        # observation instead of widening the search to "any date/any time".
+        if at_time_str and not date_str:
+            return {
+                "tool": "find_available_slots",
+                "slots": [],
+                "error": "at_time_requires_date",
+            }
+
         # Parse date
         from datetime import date as dt_date
         date_obj = None
@@ -727,7 +758,12 @@ class ToolRegistry:
             try:
                 date_obj = dt_date.fromisoformat(date_str)
             except ValueError:
-                pass
+                return {
+                    "tool": "find_available_slots",
+                    "slots": [],
+                    "error": "invalid_date",
+                    "query": date_str,
+                }
 
         # Parse time
         at_time_obj = None
@@ -735,15 +771,26 @@ class ToolRegistry:
             try:
                 at_time_obj = datetime.strptime(at_time_str, "%H:%M").time()
             except ValueError:
-                pass
+                return {
+                    "tool": "find_available_slots",
+                    "slots": [],
+                    "error": "invalid_time",
+                    "query": at_time_str,
+                }
 
-        # Build is_slot_booked adapter
+        # Build is_slot_booked adapter. Both sides are normalized to the
+        # canonical naive "YYYY-MM-DDTHH:MM" form: runtime slots are tz-aware
+        # isoformat ("2026-12-08T09:00:00+08:00") while seed/legacy rows store
+        # "2026-12-08T09:00"; exact-string matching never saw seed bookings
+        # and offered taken slots as free (double-booking).
         booked_slots = await repo.get_booked_slots()
-        booked_set = {(doctor_id, start) for doctor_id, start in booked_slots}
+        booked_set = {
+            (doctor_id, normalize_start(start)) for doctor_id, start in booked_slots
+        }
 
         class SlotChecker:
             def is_slot_booked(self, doctor_id: str, start_dt: datetime) -> bool:
-                return (doctor_id, start_dt.isoformat()) in booked_set
+                return (doctor_id, start_dt.strftime("%Y-%m-%dT%H:%M")) in booked_set
 
         # Find available slots
         from app.clock import now
@@ -791,8 +838,9 @@ class ToolRegistry:
                 "start": slot.start.isoformat(),
             })
 
-            # Add to offered_slots
-            session.offered_slots.add((slot.doctor_id, slot.start.isoformat()))
+            # Add to offered_slots (canonical form, matching SlotChecker and
+            # the propose/execute validators)
+            session.offered_slots.add((slot.doctor_id, slot.start.strftime("%Y-%m-%dT%H:%M")))
 
             # Cap offered_slots at 30 (drop oldest arbitrarily)
             if len(session.offered_slots) > 30:
@@ -964,6 +1012,7 @@ class ToolRegistry:
 
     async def _propose_booking(self, args: dict, turn, deps) -> dict:
         """Propose a booking action."""
+        from app.domain.schedule import normalize_start
         from app.protocol.views import ActionView, ActionLine
 
         # Get action_service
@@ -980,6 +1029,17 @@ class ToolRegistry:
         relation = args.get("relation")
         patient_name = args.get("patient_name")
         phone = args.get("phone")
+
+        # Canonical slot form ("YYYY-MM-DDTHH:MM") so the pending payload,
+        # the SLOT_TAKEN re-check, and the stored appointment all agree.
+        try:
+            slot_start = normalize_start(slot_start)
+        except ValueError:
+            from app.protocol.errors import DomainError
+            raise DomainError(
+                "TOOL_ARGS_INVALID",
+                f"Invalid slot_start: {args.get('slot_start')!r}; expected ISO datetime like 2026-12-10T09:30",
+            )
 
         patient_ctx = None
         patient_id = turn.session.patient_id if hasattr(turn.session, "patient_id") else None
@@ -1105,6 +1165,16 @@ class ToolRegistry:
         new_slot_start = args.get("new_slot_start", "")
         doctor_name = args.get("doctor")
         phone = args.get("phone")
+
+        # Canonical slot form (see _propose_booking).
+        from app.domain.schedule import normalize_start
+        try:
+            new_slot_start = normalize_start(new_slot_start)
+        except ValueError:
+            raise DomainError(
+                "TOOL_ARGS_INVALID",
+                f"Invalid new_slot_start: {args.get('new_slot_start')!r}; expected ISO datetime like 2026-12-10T09:30",
+            )
 
         # Get appointment
         repo = getattr(deps, "repo", None)
