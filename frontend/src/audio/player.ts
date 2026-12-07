@@ -45,6 +45,7 @@ class AudioPlayer {
   private gapTimer: ReturnType<typeof setTimeout> | null = null;
   private gapTailTimer: ReturnType<typeof setTimeout> | null = null;
   private playGeneration = 0;
+  private sessionId: string | null = null;
 
   async initialize(): Promise<void> {
     if (this.audioContext) return;
@@ -72,6 +73,11 @@ class AudioPlayer {
     });
     this.unsubscribeJson?.();
     this.unsubscribeJson = getWSClient().onJson((envelope) => {
+      if (envelope.type === "hello_ack") {
+        const sid = envelope.payload?.session_id;
+        if (typeof sid === "string" && sid) this.onSessionChange(sid);
+        return;
+      }
       if (envelope.type === "turn_end") {
         const turnNo =
           typeof envelope.turn_no === "number"
@@ -82,6 +88,26 @@ class AudioPlayer {
         this.onTurnEnd(turnNo);
       }
     });
+  }
+
+  /**
+   * A new session restarts turn numbering from 0 on the server. Turn-scoped
+   * markers from the previous session (discardedTurn, endedTurns, settle
+   * flags) would otherwise collide with the low turn numbers of the new one
+   * and silently mute its first replies — text renders, voice never plays.
+   * Same-session reconnects keep the state: server turn numbers continue.
+   */
+  private onSessionChange(sessionId: string): void {
+    if (sessionId === this.sessionId) return;
+    console.log(`[Player] Session changed ${this.sessionId} → ${sessionId}; resetting turn tracking`);
+    this.sessionId = sessionId;
+    this.clearQueue();
+    this.discardedTurn = null;
+    this.endedTurns.clear();
+    this.audioTurnNo = null;
+    this.currentTurnNo = null;
+    this.playbackSettled = false;
+    this.suppressEnd = false;
   }
 
   /**
@@ -400,6 +426,25 @@ class AudioPlayer {
 
   stop(): void {
     this.clearQueue();
+  }
+
+  /**
+   * Mute the in-flight turn without cancelling it (streamline → traditional
+   * switch mid-reply): sounding audio stops now and this turn's late chunks
+   * are dropped, but the server turn runs to completion so the reply text
+   * keeps streaming into the conversation.
+   */
+  muteActiveTurn(): void {
+    this.clearQueue();
+    // During "thinking" no chunk of this turn has arrived yet, so cover it
+    // explicitly; during "speaking" clearQueue already discarded it.
+    const inFlight = state.currentTurn.turnNo;
+    if (
+      inFlight !== null &&
+      (this.discardedTurn === null || inFlight > this.discardedTurn)
+    ) {
+      this.discardedTurn = inFlight;
+    }
   }
 
   /**

@@ -4,6 +4,17 @@
        speaking — while transcripts land in the shared conversation card below. -->
   <div class="streamline-voice" :data-state="viz">
     <div v-if="!supported" class="sv-unsupported">当前服务端未开启连续对话能力</div>
+    <!-- Mic guard: the mode can outlive the mic (page reload resume, server
+         state sync). AudioContext needs a user gesture, so the loop can only
+         be revived by a tap. -->
+    <button
+      v-else-if="showResume"
+      type="button"
+      class="sv-resume"
+      @click="resumeMic"
+    >
+      ▶ 点击继续连续对话
+    </button>
     <template v-else>
       <div class="sv-status" role="status" aria-live="polite">
         <span class="sv-dot"></span>
@@ -18,7 +29,7 @@
 
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from "vue";
-import { state } from "../state/session";
+import { setVoiceMode, state } from "../state/session";
 import audioCapture from "../audio/capture";
 
 const BAR_COUNT = 21;
@@ -28,8 +39,28 @@ const CENTER = (BAR_COUNT + 1) / 2;
 const micLevel = ref(0);
 /** True between VAD speech_start and speech_end (streamline mode only). */
 const userSpeaking = ref(false);
+/** Mirror of audioCapture.isRecording (not reactive on the singleton), polled. */
+const micActive = ref(false);
+let micTimer: number | null = null;
 
 const supported = computed(() => Boolean(state.helloAck.capabilities?.continuous_mode));
+
+/** Mic is down while the session is in streamline mode: only a user gesture
+ * can reopen it (browser rule), so offer the explicit resume button. */
+const showResume = computed(
+  () => supported.value && state.connected && !state.ended && !micActive.value,
+);
+
+async function resumeMic(): Promise<void> {
+  // Re-asserts autoRestart=true and re-syncs the mode to the server.
+  setVoiceMode("streamline");
+  try {
+    await audioCapture.restart(state.currentTurn.turnNo ?? 0);
+    micActive.value = audioCapture.isRecording;
+  } catch (err) {
+    console.error("[StreamlineVoicePanel] Failed to resume the mic:", err);
+  }
+}
 
 type Viz = "listening" | "capturing" | "thinking" | "speaking";
 
@@ -76,6 +107,10 @@ function barStyle(i: number): Record<string, string> {
 }
 
 onMounted(() => {
+  micActive.value = audioCapture.isRecording;
+  micTimer = window.setInterval(() => {
+    micActive.value = audioCapture.isRecording;
+  }, 500);
   audioCapture.onLevel = (level) => {
     micLevel.value = level;
   };
@@ -85,6 +120,10 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  if (micTimer !== null) {
+    clearInterval(micTimer);
+    micTimer = null;
+  }
   audioCapture.onLevel = null;
   audioCapture.onSpeakingChange = null;
 });
@@ -221,5 +260,21 @@ onUnmounted(() => {
   background: #fef3c7;
   padding: 8px 14px;
   border-radius: 10px;
+}
+
+.sv-resume {
+  padding: 12px 28px;
+  border: none;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #25aa95 0%, #087268 100%);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  cursor: pointer;
+  box-shadow: 0 4px 10px rgba(8, 118, 107, 0.25);
+}
+
+.sv-resume:active {
+  transform: scale(0.97);
 }
 </style>

@@ -1,5 +1,5 @@
 <template>
-  <button type="button" class="voice-mode-switch" @click="toggleMode">
+  <button type="button" class="voice-mode-switch" :class="{ compact }" @click="toggleMode">
     <span v-if="currentMode === 'traditional'">🎙️ 切换到连续对话</span>
     <span v-else>⬅️ 返回传统模式</span>
   </button>
@@ -9,6 +9,11 @@
 import { computed } from "vue";
 import { state, setVoiceMode } from "../state/session";
 import audioCapture from "../audio/capture";
+import audioPlayer from "../audio/player";
+
+/** compact: inline auto-width for toolbar rows (语音通话); default is the
+ * full-width block used on the patient home tab. */
+defineProps<{ compact?: boolean }>();
 
 const currentMode = computed(() => state.voiceMode);
 
@@ -26,6 +31,9 @@ function toggleMode() {
   if (audioCapture.isRecording) {
     audioCapture.stopRecording();
   }
+  // Stop the in-flight reply's voice right now without cancelling the turn:
+  // the answer text keeps streaming until it is fully printed.
+  audioPlayer.muteActiveTurn();
 }
 </script>
 
@@ -46,6 +54,14 @@ function toggleMode() {
   font-weight: 700;
   box-shadow: 0 2px 6px rgba(23, 75, 67, 0.06);
   transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.voice-mode-switch.compact {
+  width: auto;
+  padding: 6px 12px;
+  font-size: 12px;
+  gap: 6px;
+  white-space: nowrap;
 }
 
 .voice-mode-switch:hover {
