@@ -124,7 +124,10 @@ async def test_vad_auto_send_with_pre_roll(monkeypatch):
             websocket.send_json(_hello())
             hello_ack, _, _ = _drain_hello(websocket)
             assert hello_ack["type"] == "hello_ack"
-            assert hello_ack["payload"]["capabilities"]["continuous_mode"] is True
+            caps = hello_ack["payload"]["capabilities"]
+            assert caps["continuous_mode"] is True
+            assert caps["barge_in_vad"] is True
+            assert hello_ack["payload"].get("vad_config", {}).get("speech_end_ms") == 400
 
             # Pre-roll only: the guard must still see a clip long enough to
             # count as a real attempt.

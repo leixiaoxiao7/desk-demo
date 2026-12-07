@@ -19,7 +19,10 @@
 
     <h2 class="page-title">AI 预约助手</h2>
 
-    <!-- Conversation Card -->
+    <VoiceModeSwitch />
+
+    <!-- Traditional: dialog + push-to-talk -->
+    <template v-if="state.voiceMode === 'traditional'">
     <div class="conversation-card">
       <div class="card-header">
         <span class="title">对话</span>
@@ -71,6 +74,23 @@
       </button>
       <p class="hint-main">点按说话</p>
       <p class="hint-sub">也可以直接输入文字 · 支持粤语 / 普通话 / EN</p>
+    </div>
+    </template>
+
+    <div v-else-if="state.voiceMode === 'streamline'" class="streamline-panel">
+      <h3>连续对话模式（开发中）</h3>
+      <p class="streamline-hint">自动拾音，无需按键；助理说完后会自动重新监听。</p>
+      <div class="conversation-card streamline-messages">
+        <div class="messages">
+          <div
+            v-for="(msg, idx) in recentMessages"
+            :key="idx"
+            :class="['message', msg.role, msg.senderType]"
+          >
+            <div class="bubble">{{ msg.text }}</div>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Appointment Card (if pending action) -->
@@ -140,6 +160,7 @@ import { ref, computed, onMounted, onUnmounted } from "vue";
 import { connectSession, state, getSessionId, sendText, confirmAction as confirm, bargeIn } from "../state/session";
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
+import VoiceModeSwitch from "../components/VoiceModeSwitch.vue";
 
 const textInput = ref("");
 const quickActions = ["预约门诊", "改约", "查报告", "联系前台"];

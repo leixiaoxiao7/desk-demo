@@ -154,11 +154,14 @@ class AudioPlayer {
     }
 
     const session = getState();
-    if (session.autoRestart && session.voiceMode === "streamline") {
+    if (session.voiceMode === "streamline" && session.autoRestart) {
+      console.log("[Player] Streamline mode: auto-restarting");
       const turnNo = session.currentTurn.turnNo ?? finishedTurnNo ?? 0;
       setTimeout(() => {
         void audioCapture.restart(turnNo + 1);
       }, 100);
+    } else {
+      console.log("[Player] Traditional mode: waiting for user action");
     }
   }
 

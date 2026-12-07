@@ -34,14 +34,16 @@ VAD_CONFIG = {
     "speech_start_ms": 60,
     "speech_end_ms": 400,
     "barge_in_ms": 200,
+    "playback_threshold_multiplier": 8.0,
+    "playback_duration_ms": 300,
 }
 
 
-def _hello_capabilities() -> dict[str, Any]:
-    """Feature flags and client VAD thresholds for hello_ack."""
+def _hello_capability_flags() -> dict[str, bool]:
+    """Server-supported features; frontend chooses traditional vs streamline."""
     return {
         "continuous_mode": settings.continuous_mode,
-        "vad_config": VAD_CONFIG,
+        "barge_in_vad": settings.continuous_mode,
     }
 
 # Global session registry
@@ -427,7 +429,8 @@ async def websocket_endpoint(
                                 "memory": "mock",
                             },
                             "langgraph": settings.use_langgraph,
-                            "capabilities": _hello_capabilities(),
+                            "capabilities": _hello_capability_flags(),
+                            "vad_config": VAD_CONFIG,
                         },
                     })
 
@@ -494,7 +497,8 @@ async def websocket_endpoint(
                                     "memory": "mock",
                                 },
                                 "langgraph": settings.use_langgraph,
-                                "capabilities": _hello_capabilities(),
+                                "capabilities": _hello_capability_flags(),
+                                "vad_config": VAD_CONFIG,
                             },
                         })
 
@@ -622,7 +626,8 @@ async def websocket_endpoint(
                                     "memory": deps.soft_memory.backend_name if hasattr(deps.soft_memory, "backend_name") else "mock",
                                 },
                                 "langgraph": settings.use_langgraph,
-                                "capabilities": _hello_capabilities(),
+                                "capabilities": _hello_capability_flags(),
+                                "vad_config": VAD_CONFIG,
                             },
                         })
 
@@ -672,7 +677,8 @@ async def websocket_endpoint(
                             "memory": "mock",
                         },
                         "langgraph": settings.use_langgraph,
-                        "capabilities": _hello_capabilities(),
+                        "capabilities": _hello_capability_flags(),
+                        "vad_config": VAD_CONFIG,
                     },
                 })
 

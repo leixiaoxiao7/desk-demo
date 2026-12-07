@@ -140,7 +140,8 @@ class HelloAckPayload(BaseModel):
     server_version: str
     providers: dict[str, str]
     langgraph: bool
-    capabilities: dict[str, object] = Field(default_factory=dict)  # Feature flags + vad_config
+    capabilities: dict[str, object] = Field(default_factory=dict)
+    vad_config: dict[str, float | int] | None = None
 
 
 class StatePayload(BaseModel):

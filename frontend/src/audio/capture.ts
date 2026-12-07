@@ -87,11 +87,12 @@ class AudioCapture {
     this.turnNo = turnNo;
     this.seq = 0;
 
-    // Check if VAD is enabled from server capability
     const state = getState();
-    this.vadEnabled = Boolean(state.helloAck.capabilities?.continuous_mode);
+    const serverSupportsVAD = Boolean(state.helloAck.capabilities?.continuous_mode);
+    this.vadEnabled = serverSupportsVAD && state.voiceMode === "streamline";
 
     if (this.vadEnabled) {
+      console.log("[Capture] Starting in VAD mode (streamline)");
       // VAD mode: start capturing but wait for speech detection
       this._isRecording = true;
       this.vadAutoSendScheduled = false;
@@ -124,7 +125,7 @@ class AudioCapture {
         },
       });
     } else {
-      // Push-to-talk mode: send audio_start immediately
+      console.log("[Capture] Starting in PTT mode (traditional)");
       this._isRecording = true;
       const wsClient = getWSClient();
       wsClient.send("audio_start", {

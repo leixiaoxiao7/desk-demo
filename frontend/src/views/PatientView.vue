@@ -19,6 +19,7 @@
     </div>
 
     <div v-if="activeTab === 'home'" class="phone-body">
+      <VoiceModeSwitch class="voice-mode-switch-wrap" />
       <!-- Next real appointment; the demo card is the fallback when the
            patient record has no booking. -->
       <div
@@ -54,7 +55,7 @@
         </div>
       </div>
 
-      <!-- Voice Circle Button -->
+      <template v-if="state.voiceMode === 'traditional'">
       <div class="voice-zone voice-zone-compact">
         <button
           class="voice-circle"
@@ -69,6 +70,12 @@
         </button>
         <p class="hint-main">点按说话</p>
         <p class="hint-sub">也可以直接输入文字 · 支持粤语 / 普通话 / EN</p>
+      </div>
+      </template>
+
+      <div v-else-if="state.voiceMode === 'streamline'" class="streamline-panel vd-card">
+        <h3>连续对话模式（开发中）</h3>
+        <p class="hint-sub">自动拾音，无需按键；助理说完后会自动重新监听。</p>
       </div>
 
       <div class="conversation-card">
@@ -331,6 +338,7 @@ import {
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
+import VoiceModeSwitch from "../components/VoiceModeSwitch.vue";
 import {
   cancelPatientAppointment,
   patientProfile,

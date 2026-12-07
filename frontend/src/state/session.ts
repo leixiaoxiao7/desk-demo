@@ -59,6 +59,8 @@ export interface VadConfig {
   speech_start_ms: number;
   speech_end_ms: number;
   barge_in_ms: number;
+  playback_threshold_multiplier?: number;
+  playback_duration_ms?: number;
 }
 
 // Session state
@@ -71,7 +73,8 @@ export interface SessionState {
     serverVersion: string | null;
     providers: Record<string, string>;
     langgraph: boolean;
-    capabilities: Record<string, boolean | VadConfig | undefined>;
+    capabilities: Record<string, boolean | undefined>;
+    vadConfig: VadConfig | null;
   };
 
   voiceMode: VoiceMode;
@@ -118,6 +121,7 @@ export const createEmptySessionState = (): SessionState => ({
     providers: {},
     langgraph: false,
     capabilities: {},
+    vadConfig: null,
   },
   voiceMode: "traditional",
   autoRestart: false,
@@ -220,10 +224,8 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
         providers: payload.providers || {},
         langgraph: payload.langgraph || false,
         capabilities,
+        vadConfig: (payload.vad_config as VadConfig | undefined) ?? null,
       };
-      const continuous = Boolean(capabilities.continuous_mode);
-      target.voiceMode = continuous ? "streamline" : "traditional";
-      target.autoRestart = continuous;
       target.connected = true;
       break;
     }
@@ -393,7 +395,9 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       break;
 
     case "turn_end":
-      target.autoRestart = Boolean(payload.auto_restart);
+      if (target.voiceMode === "streamline") {
+        target.autoRestart = Boolean(payload.auto_restart);
+      }
       if (turn_no != null) {
         target.currentTurn.turnNo = turn_no;
       }
@@ -750,4 +754,16 @@ export function getState(): SessionState {
   return state;
 }
 
+/** User-selected UI: traditional push-to-talk vs streamline continuous listen. */
+export function setVoiceMode(mode: VoiceMode): void {
+  state.voiceMode = mode;
+  state.autoRestart = mode === "streamline";
+  console.log(`[Session] Voice mode: ${mode}, autoRestart: ${state.autoRestart}`);
+}
+
 export { state };
+
+if (import.meta.env.DEV) {
+  (window as unknown as { voicedesk: { state: SessionState; setVoiceMode: typeof setVoiceMode } }).voicedesk =
+    { state, setVoiceMode };
+}
