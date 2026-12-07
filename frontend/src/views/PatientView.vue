@@ -71,6 +71,7 @@
         <div class="card-header">
           <span class="title">当前对话</span>
           <div class="header-right">
+            <span v-if="state.helloAck.sessionRef" class="ref-tag">编号 {{ state.helloAck.sessionRef }}</span>
             <span class="status"><span class="dot online"></span> AI 在线</span>
             <button
               class="new-session-btn"
@@ -220,6 +221,7 @@
           </button>
           <div class="h-sub">
             {{ callTimeLabel(call) }} · {{ call.messages.length }} 条消息
+            <span v-if="call.ref" class="ref-tag">{{ call.ref }}</span>
             <span v-if="call.endedBy" class="vd-pill end-by">{{ call.endedBy === "staff" ? "前台结束" : "您结束" }}</span>
           </div>
           <div v-if="expandedCall === call.endedAt" class="h-transcript">
@@ -999,6 +1001,18 @@ onUnmounted(() => {
 .h-sub .vd-pill.end-by {
   margin-left: 6px;
   vertical-align: middle;
+}
+
+.ref-tag {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.59375rem;
+  color: #6f8581;
+  margin-left: 6px;
+}
+
+.card-header .ref-tag {
+  margin-left: 0;
+  margin-right: 2px;
 }
 
 .messages {

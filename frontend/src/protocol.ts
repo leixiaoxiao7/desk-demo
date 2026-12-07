@@ -7,6 +7,10 @@
 export type Lang = "yue" | "en" | "zh";
 export type LangMode = "auto" | "yue" | "en" | "zh";
 
+// Voice interaction mode per session (voice_continuous_plan §7.1):
+// traditional = push-to-talk, streamline = continuous VAD loop.
+export type VoiceMode = "traditional" | "streamline";
+
 // ====================
 // Frame header (binary)
 // ====================
@@ -117,6 +121,8 @@ export interface ProfileView {
 
 export interface LiveSessionSummary {
   session_id: string;
+  /** Human-readable call reference (会话编号, e.g. C042517). */
+  ref?: string | null;
   status: "active" | "detached";
   patient_id: string | null;
   patient_name: string | null;
@@ -124,6 +130,7 @@ export interface LiveSessionSummary {
   phone_last4: string | null;
   lang_mode: LangMode;
   human_takeover: boolean;
+  voice_mode?: VoiceMode;
   busy: boolean;
   has_pending: boolean;
   participants: number;
@@ -166,6 +173,10 @@ export interface HelloPayload {
 
 export interface SetLangModePayload {
   lang_mode: LangMode;
+}
+
+export interface SetVoiceModePayload {
+  mode: VoiceMode;
 }
 
 export interface TextInputPayload {
@@ -221,6 +232,7 @@ export interface HelloAckPayload {
   server_version: string;
   providers: Record<string, string>;
   langgraph: boolean;
+  session_ref?: string | null;
 }
 
 export interface StatePayload {
@@ -229,6 +241,7 @@ export interface StatePayload {
   reply_lang: Lang | null;
   patient: ProfileView | null;
   pending: ActionView | null;
+  voice_mode?: VoiceMode;
 }
 
 export interface TranscriptPartialPayload {
@@ -361,6 +374,7 @@ export interface SpeakerMismatchPayload {
 export const CLIENT_EVENTS = new Set([
   "hello",
   "set_lang_mode",
+  "set_voice_mode",
   "text_input",
   "audio_start",
   "audio_end",

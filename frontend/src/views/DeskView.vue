@@ -10,6 +10,8 @@
         @click="switchToOwn"
       >
         本机调试
+        <VoiceModePill :mode="state.voiceMode" />
+        <span v-if="ownBusy" class="chip-phase-dot" title="对话进行中"></span>
       </button>
       <button
         v-for="live in otherLiveSessions"
@@ -25,6 +27,7 @@
           size="sm"
         />
         <VoiceModePill :mode="live.handle.state.voiceMode" />
+        <span v-if="live.summary.ref" class="chip-ref">{{ live.summary.ref }}</span>
         <span v-if="live.summary.busy" class="chip-phase-dot" title="对话进行中"></span>
         <span v-if="live.unread > 0" class="chip-unread">{{ live.unread }}</span>
       </button>
@@ -45,6 +48,9 @@
                 本机调试
               </span>
               <VoiceModePill :mode="state.voiceMode" />
+              <span v-if="state.helloAck.sessionRef" class="session-ref">
+                编号 {{ state.helloAck.sessionRef }}
+              </span>
             </div>
           </div>
           <div v-if="!isReadonly" class="controls">
@@ -167,6 +173,12 @@ const otherLiveSessions = computed(() =>
   liveSessions.value.filter(
     (l) => l.summary.session_id !== ownSessionId.value,
   ),
+);
+
+const ownBusy = computed(
+  () =>
+    liveSessions.value.find((l) => l.summary.session_id === ownSessionId.value)
+      ?.summary.busy ?? false,
 );
 
 const headerSummary = computed(() => {
@@ -381,6 +393,14 @@ onUnmounted(() => {
   white-space: nowrap;
   background: #eef2ff;
   color: #4338ca;
+}
+
+.session-ref,
+.chip-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.625rem;
+  color: #6b7280;
+  white-space: nowrap;
 }
 
 .voice-debug-strip {

@@ -20,7 +20,10 @@ import type {
   Lang,
   LangMode,
   SpeakerAction,
+  VoiceMode,
 } from "../protocol";
+
+export type { VoiceMode };
 import { SERVER_EVENTS } from "../protocol";
 
 // Conversation message
@@ -50,7 +53,6 @@ export interface SessionEndInfo {
   messageCount: number;
 }
 
-export type VoiceMode = "traditional" | "streamline";
 export type SessionPhase =
   | "idle"
   | "listening"
@@ -76,6 +78,8 @@ export interface SessionState {
   connected: boolean;
   helloAck: {
     sessionId: string | null;
+    /** Human-readable call reference (会话编号) assigned by the server. */
+    sessionRef: string | null;
     restored: boolean;
     serverVersion: string | null;
     providers: Record<string, string>;
@@ -126,6 +130,7 @@ export const createEmptySessionState = (): SessionState => ({
   connected: false,
   helloAck: {
     sessionId: null,
+    sessionRef: null,
     restored: false,
     serverVersion: null,
     providers: {},
@@ -244,6 +249,7 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       const capabilities = payload.capabilities || {};
       target.helloAck = {
         sessionId: payload.session_id,
+        sessionRef: payload.session_ref ?? null,
         restored: payload.restored,
         serverVersion: payload.server_version,
         providers: payload.providers || {},
@@ -262,6 +268,14 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       target.replyLang = payload.reply_lang;
       target.patient = payload.patient;
       target.pending = payload.pending;
+      // Server-held voice mode: keeps participant UI after a resume and lets
+      // monitor handles (前台 / 语音通话 chips) display the session's mode.
+      if (payload.voice_mode === "traditional" || payload.voice_mode === "streamline") {
+        target.voiceMode = payload.voice_mode;
+        if (payload.voice_mode === "traditional") {
+          target.autoRestart = false;
+        }
+      }
       break;
 
     case "transcript_partial":
@@ -543,6 +557,8 @@ export function focusOwnSession(): void {
 // conversation is kept here to stay readable after the reset.
 export interface ArchivedCall {
   sessionId: string | null;
+  /** Human-readable call reference (会话编号) captured at archive time. */
+  ref?: string | null;
   endedAt: number;
   messages: Message[];
   endedBy?: string;
@@ -579,6 +595,7 @@ function archiveCurrentCall(endedBy?: string): void {
 
   const entry: ArchivedCall = {
     sessionId: state.helloAck.sessionId,
+    ref: state.helloAck.sessionRef,
     endedAt: Date.now(),
     messages: state.conversation.map((m) => ({ ...m })),
     ...(endedBy ? { endedBy } : {}),
@@ -814,6 +831,11 @@ export function getState(): SessionState {
 export function setVoiceMode(mode: VoiceMode): void {
   state.voiceMode = mode;
   state.autoRestart = mode === "streamline";
+  // Only the participant owns the mode (server rejects monitors); while
+  // monitoring a foreign session the toggle is hidden, so nothing is sent.
+  if (focusedForeignSessionId.value === null && wsClient.getRole() === "participant") {
+    wsClient.send("set_voice_mode", { mode });
+  }
   console.log(`[Session] Voice mode: ${mode}, autoRestart: ${state.autoRestart}`);
 }
 

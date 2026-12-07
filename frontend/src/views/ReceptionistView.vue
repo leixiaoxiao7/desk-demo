@@ -65,6 +65,7 @@
                   title="对话进行中"
                 ></span>
                 <span v-if="live.unread > 0" class="unread-badge">{{ live.unread }}</span>
+                <small v-if="live.summary.ref" class="live-ref">{{ live.summary.ref }}</small>
                 <small class="live-duration">{{ formatDuration(liveDurationSec(live.summary)) }}</small>
               </div>
             </div>
@@ -418,6 +419,10 @@ const isTakenOver = computed(() => {
 });
 
 const displaySessionId = computed(() => {
+  // Human-readable call reference (会话编号) when the session has one;
+  // fall back to the truncated opaque id for pre-ref rows.
+  const ref = current.value?.summary.ref;
+  if (ref) return ref;
   const sid = selectedLiveSessionId.value;
   return sid ? sid.substring(0, 8) : "N/A";
 });
@@ -716,6 +721,11 @@ onUnmounted(() => {
 .live-duration {
   margin-left: auto;
   opacity: 0.85;
+}
+
+.live-ref {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  opacity: 0.9;
 }
 
 .unread-badge {
