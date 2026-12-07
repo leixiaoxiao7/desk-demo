@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 logger = logging.getLogger(__name__)
@@ -395,6 +396,9 @@ class SpeechOutput:
         seq=index (sentence index)
         flags=1 (last chunk of sentence)
         """
+        if "tts_first_chunk" not in self.turn.timings:
+            self.turn.timings["tts_first_chunk"] = time.time()
+
         frame = frames.pack_frame(
             kind=frames.KIND_SERVER_AUDIO,
             turn_no=self.turn.turn_no,

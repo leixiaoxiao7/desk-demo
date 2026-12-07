@@ -375,6 +375,7 @@ export const SERVER_EVENTS = new Set([
   "memory_updated",
   "handoff_created",
   "turn_cancelled",
+  "turn_end",
   "turn_summary",
   "conversation_snapshot",
   "error",

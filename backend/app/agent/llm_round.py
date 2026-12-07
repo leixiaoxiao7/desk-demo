@@ -34,6 +34,7 @@ async def llm_round(
     trace,
     temperature: float = 0.2,
     max_tokens: int = 600,
+    timings: dict[str, float] | None = None,
 ) -> tuple[str, list, dict]:
     """Execute one LLM round with streaming.
 
@@ -86,6 +87,8 @@ async def llm_round(
 
         # Process first event
         first_token_ms = int(time.time() * 1000)
+        if timings is not None and "llm_first_token" not in timings:
+            timings["llm_first_token"] = time.time()
         await _process_event(first_event, speech_feed, assistant_text, tool_calls, usage, trace)
         if first_event.__class__.__name__ == "TextDelta":
             text_seen = True

@@ -211,6 +211,9 @@ class TurnContext:
     # Final state
     final_state: dict | None = None
 
+    # Latency milestones (wall-clock seconds via time.time())
+    timings: dict[str, float] = field(default_factory=dict)
+
     async def emit(self, event_type: str, payload: dict) -> None:
         """Emit event through the runtime's emit function (envelope built there)."""
         if self.emit_fn is None:
@@ -271,6 +274,7 @@ class TurnPipeline:
         self.turn_no = 0
         self._clinic: Any = None
         self._spawn_background_fn = spawn_background_fn or self._spawn_background
+        self._completed_turn_timings: dict[int, dict[str, float]] = {}
 
     def _get_clinic(self):
         """Load the Clinic domain object once (deps.clinic_data is a raw dict)."""
@@ -326,6 +330,10 @@ class TurnPipeline:
             turn_no=self.turn_no,
             input_mode="audio" if inp.is_audio else "text",
         )
+
+        if self.session.ingress_timings:
+            turn.timings.update(self.session.ingress_timings)
+            self.session.ingress_timings.clear()
 
         pipeline_start_ms = int(time.time() * 1000)
         asr_reported = None
@@ -395,6 +403,7 @@ class TurnPipeline:
                         )
 
                     asr_end = int(time.time() * 1000)
+                    turn.timings["asr_finalized"] = time.time()
                     turn.trace.metrics["asr_ms"] = asr_end - asr_start
                     turn.trace.hints_count = len(hints)
                     turn.trace.hints_used = self.deps.asr.supports_hints
@@ -590,6 +599,16 @@ class TurnPipeline:
 
             # Finish trace
             await self._finish_trace(turn, pipeline_start_ms)
+
+            if (
+                not turn.cancelled
+                and self.deps.settings.continuous_mode
+                and inp.is_audio
+            ):
+                await turn.emit(
+                    "turn_end",
+                    {"turn_no": turn.turn_no, "auto_restart": True},
+                )
 
             # Update session last_turn_at
             self._spawn_background_fn(self._update_session_last_turn(turn.session.session_id))
@@ -788,6 +807,8 @@ class TurnPipeline:
         pipeline_end_ms = int(time.time() * 1000)
         turn.trace.metrics["total_ms"] = pipeline_end_ms - pipeline_start_ms
 
+        self._completed_turn_timings[turn.turn_no] = dict(turn.timings)
+
         # Emit turn_summary
         await turn.emit("turn_summary", {
             "summary": {
@@ -800,6 +821,7 @@ class TurnPipeline:
                 "cost_usd_est": self._estimate_cost(turn.trace.tokens),
                 "flags": turn.trace.flags,
                 "error_code": turn.trace.error_code,
+                "timings": turn.timings,
             }
         })
 

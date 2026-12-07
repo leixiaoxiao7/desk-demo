@@ -117,14 +117,14 @@ async def test_vad_auto_send_with_pre_roll(monkeypatch):
     """Test VAD mode: audio_start with pre-roll produces a completed turn."""
     from app.config import settings
 
-    monkeypatch.setattr(settings, "enable_barge_in_vad", True)
+    monkeypatch.setattr(settings, "continuous_mode", True)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
             websocket.send_json(_hello())
             hello_ack, _, _ = _drain_hello(websocket)
             assert hello_ack["type"] == "hello_ack"
-            assert hello_ack["payload"]["capabilities"]["barge_in_vad"] is True
+            assert hello_ack["payload"]["capabilities"]["continuous_mode"] is True
 
             # Pre-roll only: the guard must still see a clip long enough to
             # count as a real attempt.
@@ -140,7 +140,7 @@ async def test_vad_flag_off_behavior_unchanged(monkeypatch):
     """Test that flag-off push-to-talk still produces a completed turn."""
     from app.config import settings
 
-    monkeypatch.setattr(settings, "enable_barge_in_vad", False)
+    monkeypatch.setattr(settings, "continuous_mode", False)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:
@@ -148,7 +148,7 @@ async def test_vad_flag_off_behavior_unchanged(monkeypatch):
             hello_ack, _, _ = _drain_hello(websocket)
             assert hello_ack["type"] == "hello_ack"
             capabilities = hello_ack["payload"].get("capabilities", {})
-            assert capabilities.get("barge_in_vad", False) is False
+            assert capabilities.get("continuous_mode", False) is False
 
             # Push-to-talk: audio arrives as binary frames, not pre-roll.
             websocket.send_json(_audio_start())
@@ -169,7 +169,7 @@ async def test_short_clip_is_dropped_without_a_turn(monkeypatch):
     """
     from app.config import settings
 
-    monkeypatch.setattr(settings, "enable_barge_in_vad", False)
+    monkeypatch.setattr(settings, "continuous_mode", False)
 
     with TestClient(app) as client:
         with client.websocket_connect("/ws") as websocket:

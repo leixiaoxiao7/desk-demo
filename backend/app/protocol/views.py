@@ -69,6 +69,7 @@ class TurnSummary(BaseModel):
     cost_usd_est: float | None = None
     flags: list[str] = Field(default_factory=list)
     error_code: str | None = None
+    timings: dict[str, float] = Field(default_factory=dict)
 
 
 def profile_view_from_context(ctx) -> dict | None:

@@ -56,6 +56,8 @@ class SessionState:
     offered_slots: set[tuple[str, str]] = field(default_factory=set)  # (doctor_id, start)
     human_takeover: bool = False  # True when human receptionist has taken over
     ended: bool = False
+    # Timestamps from audio_start/audio_end before the turn pipeline runs.
+    ingress_timings: dict[str, float] = field(default_factory=dict)
 
 
 class SessionRuntime:

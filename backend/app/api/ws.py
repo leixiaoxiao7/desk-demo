@@ -29,6 +29,21 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+VAD_CONFIG = {
+    "noise_floor_multiplier": 3.0,
+    "speech_start_ms": 60,
+    "speech_end_ms": 400,
+    "barge_in_ms": 200,
+}
+
+
+def _hello_capabilities() -> dict[str, Any]:
+    """Feature flags and client VAD thresholds for hello_ack."""
+    return {
+        "continuous_mode": settings.continuous_mode,
+        "vad_config": VAD_CONFIG,
+    }
+
 # Global session registry
 _registry = SessionRegistry(resume_timeout_s=settings.session_resume_s)
 
@@ -412,9 +427,7 @@ async def websocket_endpoint(
                                 "memory": "mock",
                             },
                             "langgraph": settings.use_langgraph,
-                            "capabilities": {
-                                "barge_in_vad": settings.enable_barge_in_vad,
-                            },
+                            "capabilities": _hello_capabilities(),
                         },
                     })
 
@@ -481,9 +494,7 @@ async def websocket_endpoint(
                                     "memory": "mock",
                                 },
                                 "langgraph": settings.use_langgraph,
-                                "capabilities": {
-                                    "barge_in_vad": settings.enable_barge_in_vad,
-                                },
+                                "capabilities": _hello_capabilities(),
                             },
                         })
 
@@ -611,9 +622,7 @@ async def websocket_endpoint(
                                     "memory": deps.soft_memory.backend_name if hasattr(deps.soft_memory, "backend_name") else "mock",
                                 },
                                 "langgraph": settings.use_langgraph,
-                                "capabilities": {
-                                    "barge_in_vad": settings.enable_barge_in_vad,
-                                },
+                                "capabilities": _hello_capabilities(),
                             },
                         })
 
@@ -663,9 +672,7 @@ async def websocket_endpoint(
                             "memory": "mock",
                         },
                         "langgraph": settings.use_langgraph,
-                        "capabilities": {
-                            "barge_in_vad": settings.enable_barge_in_vad,
-                        },
+                        "capabilities": _hello_capabilities(),
                     },
                 })
 
@@ -767,7 +774,9 @@ async def websocket_endpoint(
                     audio_buffer.clear()
 
                     # VAD mode: extract pre-roll audio from payload
-                    if settings.enable_barge_in_vad and payload.pre_roll_b64:
+                    session.state.ingress_timings = {"speech_start": time.time()}
+
+                    if settings.continuous_mode and payload.pre_roll_b64:
                         import base64
                         pre_roll_bytes = base64.b64decode(payload.pre_roll_b64)
                         audio_buffer.append(pre_roll_bytes)
@@ -814,6 +823,7 @@ async def websocket_endpoint(
                             wav.writeframes(pcm_data)
 
                         wav_bytes = wav_io.getvalue()
+                        session.state.ingress_timings["speech_end"] = time.time()
                         await session.start_turn(AudioInput(wav=wav_bytes))
 
                     audio_buffer.clear()
@@ -1068,6 +1078,12 @@ async def websocket_endpoint(
                         await send_error("MEMORY_DELETE_FAILED", str(e))
 
                 elif event_type == "playback_done":
+                    timings = session.pipeline._completed_turn_timings.get(
+                        payload.turn_no
+                    )
+                    if timings is not None:
+                        timings["audio_first_play"] = time.time()
+
                     # Client playback metrics (§13.6); wiring them into the
                     # trace comes with the trace-panel card.
                     logger.debug(

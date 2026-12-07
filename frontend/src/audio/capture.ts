@@ -55,6 +55,14 @@ class AudioCapture {
     }
   }
 
+  async restart(turnNo: number): Promise<void> {
+    if (this._isRecording) {
+      console.warn("[Capture] Already recording, skip restart");
+      return;
+    }
+    await this.startRecording(turnNo);
+  }
+
   async startRecording(turnNo: number = 0): Promise<void> {
     if (this._isRecording) {
       console.warn("[Capture] Already recording");
@@ -81,7 +89,7 @@ class AudioCapture {
 
     // Check if VAD is enabled from server capability
     const state = getState();
-    this.vadEnabled = state.helloAck.capabilities?.barge_in_vad || false;
+    this.vadEnabled = Boolean(state.helloAck.capabilities?.continuous_mode);
 
     if (this.vadEnabled) {
       // VAD mode: start capturing but wait for speech detection

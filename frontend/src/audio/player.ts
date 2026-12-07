@@ -4,7 +4,7 @@
  */
 
 import { ref } from "vue";
-import { getWSClient, sendPlaybackDone, bargeIn, state } from "../state/session";
+import { getWSClient, sendPlaybackDone, bargeIn, state, getState } from "../state/session";
 import { KIND_SERVER_AUDIO, FLAG_LAST_CHUNK } from "../protocol";
 import audioCapture from "./capture";
 
@@ -135,6 +135,33 @@ class AudioPlayer {
     }
   }
 
+  private onPlaybackEnd(): void {
+    this.isPlaying = false;
+
+    audioCapture.setPlaybackState(false);
+
+    const finishedTurnNo = this.currentTurnNo;
+
+    if (finishedTurnNo !== null && this.playbackStartTime !== null) {
+      const firstAudioMs = Date.now() - this.playbackStartTime;
+      sendPlaybackDone(finishedTurnNo, firstAudioMs, this.interrupted);
+      console.log(
+        `[Player] playback_done turn:${finishedTurnNo} first:${firstAudioMs}ms interrupted:${this.interrupted}`
+      );
+      this.currentTurnNo = null;
+      this.playbackStartTime = null;
+      this.interrupted = false;
+    }
+
+    const session = getState();
+    if (session.autoRestart && session.voiceMode === "streamline") {
+      const turnNo = session.currentTurn.turnNo ?? finishedTurnNo ?? 0;
+      setTimeout(() => {
+        void audioCapture.restart(turnNo + 1);
+      }, 100);
+    }
+  }
+
   private playNext(): void {
     if (!this.audioContext) return;
 
@@ -149,22 +176,7 @@ class AudioPlayer {
     });
 
     if (entries.length === 0) {
-      this.isPlaying = false;
-
-      // Notify VAD: playback stopped
-      audioCapture.setPlaybackState(false);
-
-      // Send playback_done if we finished a turn
-      if (this.currentTurnNo !== null && this.playbackStartTime !== null) {
-        const firstAudioMs = Date.now() - this.playbackStartTime;
-        sendPlaybackDone(this.currentTurnNo, firstAudioMs, this.interrupted);
-        console.log(
-          `[Player] playback_done turn:${this.currentTurnNo} first:${firstAudioMs}ms interrupted:${this.interrupted}`
-        );
-        this.currentTurnNo = null;
-        this.playbackStartTime = null;
-        this.interrupted = false;
-      }
+      this.onPlaybackEnd();
       return;
     }
 

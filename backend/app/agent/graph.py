@@ -281,6 +281,7 @@ async def agent(state: GraphState, config: RunnableConfig) -> dict:
             tools=tool_specs,
             speech_feed=turn.speech.feed,
             trace=turn.trace,
+            timings=turn.timings,
         )
         logger.info("graph.agent done: round=%s text_len=%d tool_calls=%d text=%r", round_no, len(assistant_text or ''), len(tool_calls_raw or []), (assistant_text or '')[:200])
     except Exception as e:

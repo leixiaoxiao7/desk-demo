@@ -140,7 +140,7 @@ class HelloAckPayload(BaseModel):
     server_version: str
     providers: dict[str, str]
     langgraph: bool
-    capabilities: dict[str, bool] = Field(default_factory=dict)  # Feature flags
+    capabilities: dict[str, object] = Field(default_factory=dict)  # Feature flags + vad_config
 
 
 class StatePayload(BaseModel):
@@ -256,6 +256,13 @@ class TurnCancelledPayload(BaseModel):
     turn_no: int
 
 
+class TurnEndPayload(BaseModel):
+    model_config = {"extra": "forbid"}
+
+    turn_no: int
+    auto_restart: bool = True
+
+
 class TurnSummaryPayload(BaseModel):
     model_config = {"extra": "forbid"}
 
@@ -339,6 +346,7 @@ SERVER_EVENTS = {
     "memory_updated",
     "handoff_created",
     "turn_cancelled",
+    "turn_end",
     "turn_summary",
     "conversation_snapshot",
     "error",
@@ -380,6 +388,7 @@ PAYLOAD_MODELS = {
     "memory_updated": MemoryUpdatedPayload,
     "handoff_created": HandoffCreatedPayload,
     "turn_cancelled": TurnCancelledPayload,
+    "turn_end": TurnEndPayload,
     "turn_summary": TurnSummaryPayload,
     "conversation_snapshot": ConversationSnapshotPayload,
     "error": ErrorPayload,

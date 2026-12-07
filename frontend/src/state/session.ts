@@ -43,6 +43,24 @@ export interface SessionEndInfo {
   messageCount: number;
 }
 
+export type VoiceMode = "traditional" | "streamline";
+export type SessionPhase =
+  | "idle"
+  | "listening"
+  | "capturing"
+  | "thinking"
+  | "speaking"
+  | "handoff"
+  | "transcribing"
+  | "processing";
+
+export interface VadConfig {
+  noise_floor_multiplier: number;
+  speech_start_ms: number;
+  speech_end_ms: number;
+  barge_in_ms: number;
+}
+
 // Session state
 export interface SessionState {
   // Connection
@@ -53,11 +71,14 @@ export interface SessionState {
     serverVersion: string | null;
     providers: Record<string, string>;
     langgraph: boolean;
-    capabilities: Record<string, boolean>;
+    capabilities: Record<string, boolean | VadConfig | undefined>;
   };
 
+  voiceMode: VoiceMode;
+  autoRestart: boolean;
+
   // Current state
-  phase: string;
+  phase: SessionPhase;
   langMode: LangMode;
   replyLang: Lang | null;
   patient: ProfileView | null;
@@ -98,6 +119,8 @@ export const createEmptySessionState = (): SessionState => ({
     langgraph: false,
     capabilities: {},
   },
+  voiceMode: "traditional",
+  autoRestart: false,
   phase: "idle",
   langMode: "auto",
   replyLang: null,
@@ -188,20 +211,25 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
   const { type, payload, turn_no } = envelope;
 
   switch (type) {
-    case "hello_ack":
+    case "hello_ack": {
+      const capabilities = payload.capabilities || {};
       target.helloAck = {
         sessionId: payload.session_id,
         restored: payload.restored,
         serverVersion: payload.server_version,
         providers: payload.providers || {},
         langgraph: payload.langgraph || false,
-        capabilities: payload.capabilities || {},
+        capabilities,
       };
+      const continuous = Boolean(capabilities.continuous_mode);
+      target.voiceMode = continuous ? "streamline" : "traditional";
+      target.autoRestart = continuous;
       target.connected = true;
       break;
+    }
 
     case "state":
-      target.phase = payload.phase;
+      target.phase = payload.phase as SessionPhase;
       target.langMode = payload.lang_mode;
       target.replyLang = payload.reply_lang;
       target.patient = payload.patient;
@@ -362,6 +390,13 @@ export function applyServerEvent(target: SessionState, envelope: Envelope): void
       target.currentTurn.transcriptPartial = "";
       target.currentTurn.routeSelected = null;
       target.currentTurn.toolCalls = [];
+      break;
+
+    case "turn_end":
+      target.autoRestart = Boolean(payload.auto_restart);
+      if (turn_no != null) {
+        target.currentTurn.turnNo = turn_no;
+      }
       break;
 
     case "turn_summary":
