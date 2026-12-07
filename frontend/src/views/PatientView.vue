@@ -20,6 +20,11 @@
 
     <div v-if="activeTab === 'home'" class="phone-body">
       <VoiceModeSwitch class="voice-mode-switch-wrap" />
+
+      <!-- 最近预约 / 语音按钮 / 当前对话 are traditional-mode modules. In
+           streamline mode they stay hidden; the shared session state renders
+           them again on switching back. -->
+      <template v-if="state.voiceMode === 'traditional'">
       <!-- Next real appointment; the demo card is the fallback when the
            patient record has no booking. -->
       <div
@@ -55,33 +60,14 @@
         </div>
       </div>
 
-      <template v-if="state.voiceMode === 'traditional'">
-      <div class="voice-zone voice-zone-compact">
-        <button
-          class="voice-circle"
-          :class="voiceState"
-          @pointerdown="startVoice"
-          @pointerup="stopVoice"
-        >
-          <svg class="mic-icon" viewBox="0 0 32 42">
-            <rect x="8" y="0" width="16" height="28" rx="8" fill="none" stroke="currentColor" stroke-width="3"/>
-            <path d="M2 19c0 18 28 18 28 0M16 36v8M9 44h14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
-          </svg>
-        </button>
-        <p class="hint-main">点按说话</p>
-        <p class="hint-sub">也可以直接输入文字 · 支持粤语 / 普通话 / EN</p>
-      </div>
       </template>
 
-      <div v-else-if="state.voiceMode === 'streamline'" class="streamline-panel vd-card">
-        <div class="streamline-icon">🎙️</div>
-        <div class="streamline-text">
-          <h3>连续对话模式 <span class="vd-pill warn">开发中</span></h3>
-          <p class="hint-sub">自动拾音，无需按键；助理说完后会自动重新监听。</p>
-        </div>
-      </div>
+      <!-- Streamline: minimalist Doubao-style voice strip. Transcripts keep
+           accumulating in the shared session state and show in the
+           traditional-mode conversation card on switching back. -->
+      <StreamlineVoicePanel v-else-if="state.voiceMode === 'streamline'" />
 
-      <div class="conversation-card">
+      <div v-if="state.voiceMode === 'traditional'" class="conversation-card">
         <div class="card-header">
           <span class="title">当前对话</span>
           <div class="header-right">
@@ -100,7 +86,7 @@
             >结束会话</button>
           </div>
         </div>
-        <div class="messages">
+        <div ref="messagesEl" class="messages">
           <div
             v-for="(msg, idx) in recentMessages"
             :key="idx"
@@ -108,6 +94,12 @@
         >
           <div class="bubble">{{ msg.text }}</div>
           <span class="meta">{{ messageLabel(msg) }}</span>
+          </div>
+
+          <!-- Live ASR partial: ghost user bubble while speech is recognized -->
+          <div v-if="state.currentTurn.transcriptPartial" class="message user partial">
+            <div class="bubble">{{ state.currentTurn.transcriptPartial }}</div>
+            <span class="meta">识别中…</span>
           </div>
 
           <!-- AI Audio Playing Status -->
@@ -119,14 +111,36 @@
           </div>
         </div>
 
-        <!-- Text Input -->
-        <div class="text-input-row">
+        <!-- Doubao-style input bar: hold-to-talk mic lives in the right slot
+             and swaps to a send button once text is entered. -->
+        <div class="input-bar">
           <input
             v-model="textInput"
-            placeholder="输入文字..."
+            placeholder="输入文字，或按住麦克风说话"
             @keyup.enter="sendTextInput"
           />
-          <button class="send-btn" @click="sendTextInput">➤</button>
+          <button v-if="textInput.trim()" class="send-btn" type="button" @click="sendTextInput">➤</button>
+          <button
+            v-else
+            type="button"
+            class="mic-btn"
+            :class="voiceState"
+            :disabled="!state.connected || !!state.ended"
+            @pointerdown="startVoice"
+            @pointerup="stopVoice"
+            @pointercancel="stopVoice"
+          >
+            <svg class="mic-icon" viewBox="0 0 32 42">
+              <rect x="8" y="0" width="16" height="28" rx="8" fill="none" stroke="currentColor" stroke-width="3"/>
+              <path d="M2 19c0 18 28 18 28 0M16 36v8M9 44h14" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round"/>
+            </svg>
+          </button>
+        </div>
+        <p class="voice-hint" :class="{ active: isRecording }">{{ voiceHint }}</p>
+        <div class="chips">
+          <button v-for="action in quickActions" :key="action" class="chip" @click="quickAsk(action)">
+            {{ action }}
+          </button>
         </div>
       </div>
 
@@ -148,13 +162,6 @@
           <button class="btn-confirm" @click="confirmAction">确认预约</button>
           <button class="btn-modify" @click="modifyAction">修改时间</button>
         </div>
-      </div>
-
-      <!-- Quick chips -->
-      <div class="chips">
-        <button v-for="action in quickActions" :key="action" class="chip" @click="quickAsk(action)">
-          {{ action }}
-        </button>
       </div>
 
     </div>
@@ -324,7 +331,7 @@
 </template>
 
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from "vue";
+import { ref, computed, nextTick, onMounted, onUnmounted, watch } from "vue";
 import {
   archivedCalls,
   confirmAction as confirm,
@@ -340,6 +347,7 @@ import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import DemoBadge from "../components/DemoBadge.vue";
 import SpeakerWarning from "../components/SpeakerWarning.vue";
+import StreamlineVoicePanel from "../components/StreamlineVoicePanel.vue";
 import VoiceModeSwitch from "../components/VoiceModeSwitch.vue";
 import {
   cancelPatientAppointment,
@@ -558,6 +566,17 @@ const isStarting = ref(false);
 // Recent 5 messages
 const recentMessages = computed(() => state.conversation.slice(-5));
 
+// Keep the latest bubbles in view as messages and ASR partials stream in.
+const messagesEl = ref<HTMLElement | null>(null);
+watch(
+  () => [state.conversation.length, state.currentTurn.transcriptPartial],
+  async () => {
+    await nextTick();
+    const el = messagesEl.value;
+    if (el) el.scrollTop = el.scrollHeight;
+  },
+);
+
 function messageLabel(msg: { role: string; senderType?: string }): string {
   if (msg.role === "user") return "VOICE";
   if (msg.senderType === "human") return "Human Service";
@@ -570,6 +589,13 @@ const voiceState = computed(() => {
   if (state.phase === "speaking") return "speaking";
   if (state.phase === "processing") return "processing";
   return "idle";
+});
+
+// Hint line under the input bar, mirroring the current voice state.
+const voiceHint = computed(() => {
+  if (isRecording.value) return "正在录音… 松开结束";
+  if (state.phase === "speaking") return "AI 正在回答… 按住麦克风可打断";
+  return "按住麦克风说话 · 支持粤语 / 普通话 / EN";
 });
 
 async function startVoice(event: PointerEvent) {
@@ -817,44 +843,9 @@ onUnmounted(() => {
   display: block;
   margin-bottom: 12px;
 }
-.streamline-panel {
-  display: flex;
-  align-items: flex-start;
-  gap: 12px;
-  padding: 14px 16px;
-  margin-bottom: 12px;
-  border: 1px dashed #9fd2c8;
-  background: rgba(255, 255, 255, 0.9);
-}
-.streamline-icon {
-  width: 34px;
-  height: 34px;
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: #e5f6f2;
-  border-radius: 10px;
-  font-size: 16px;
-}
-.streamline-text h3 {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  font-size: 0.8125rem;
-  font-weight: 750;
-  color: #112d29;
-}
-.streamline-text .hint-sub {
-  margin-top: 4px;
-}
 .when.muted {
   color: var(--text-3);
   font-size: 16px;
-}
-.voice-zone-compact {
-  margin: 1rem 0 1.25rem;
 }
 .recent-wrap {
   position: relative;
@@ -1048,6 +1039,11 @@ onUnmounted(() => {
   border-radius: 1.0625rem 1.0625rem 0.25rem 1.0625rem;
 }
 
+/* Ghost bubble for the in-flight ASR partial. */
+.message.user.partial .bubble {
+  opacity: 0.55;
+}
+
 .message.assistant .bubble {
   background: #eaf7f4;
   border: 1px solid #c6e4dd;
@@ -1107,121 +1103,100 @@ onUnmounted(() => {
   color: #0f766e;
 }
 
-.text-input-row {
+/* Doubao-style input bar: pill container, big round mic button in the right
+   slot that swaps to a send button when text is present. */
+.input-bar {
   display: flex;
+  align-items: center;
   gap: 0.625rem;
-  padding: 0.5rem 0.8125rem;
+  padding: 0.375rem 0.375rem 0.375rem 0.9375rem;
   background: #f8faf9;
   border: 1px solid #d9e5e2;
-  border-radius: 0.78125rem;
+  border-radius: 999px;
 }
 
-.text-input-row input {
+.input-bar input {
   flex: 1;
+  min-width: 0;
   border: none;
   background: transparent;
-  font-size: 0.71875rem;
+  font-size: 0.84375rem;
   color: #112d29;
   outline: none;
 }
 
-.text-input-row input::placeholder {
+.input-bar input::placeholder {
   color: #92a29f;
 }
 
-.send-btn {
-  width: 1.3125rem;
-  height: 1.3125rem;
+.send-btn,
+.mic-btn {
+  width: 2.5rem;
+  height: 2.5rem;
+  flex: none;
   border: none;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.send-btn {
   background: #0f766e;
   color: #fff;
-  border-radius: 50%;
-  font-size: 0.875rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
+  font-size: 0.9375rem;
 }
 
-.voice-zone {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  margin: 2rem 0;
-}
-
-.voice-circle {
-  position: relative;
-  width: 9.25rem;
-  height: 9.25rem;
-  border: none;
-  border-radius: 50%;
+.mic-btn {
   background: linear-gradient(135deg, #25aa95 0%, #087268 100%);
-  box-shadow: 0 0.5rem 0.75rem rgba(8, 118, 107, 0.28);
-  cursor: pointer;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  transition: transform 0.2s;
-}
-
-.voice-circle::before {
-  content: "";
-  position: absolute;
-  inset: -0.6875rem;
-  border: 0.5rem solid rgba(43, 180, 158, 0.16);
-  border-radius: 50%;
-}
-
-.voice-circle::after {
-  content: "";
-  position: absolute;
-  inset: -1.375rem;
-  border: 0.625rem solid rgba(43, 180, 158, 0.08);
-  border-radius: 50%;
-}
-
-.voice-circle:active {
-  transform: scale(0.95);
-}
-
-.voice-circle.recording {
-  animation: pulse 1s infinite;
-}
-
-@keyframes pulse {
-  0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.05); }
-}
-
-.voice-circle.speaking {
-  animation: speaking 0.8s infinite;
-}
-
-@keyframes speaking {
-  0%, 100% { transform: scale(1); }
-  25% { transform: scale(1.08); }
-  75% { transform: scale(0.95); }
-}
-
-.mic-icon {
-  width: 2rem;
-  height: 2.625rem;
   color: #fff;
-  z-index: 1;
+  box-shadow: 0 0.25rem 0.5rem rgba(8, 118, 107, 0.22);
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
-.hint-main {
-  margin: 1.0625rem 0 0.3125rem;
-  font-size: 1.0625rem;
-  font-weight: 760;
-  color: #112d29;
+.mic-btn .mic-icon {
+  width: 1.0625rem;
+  height: 1.375rem;
 }
 
-.hint-sub {
-  margin: 0;
+.mic-btn:active {
+  transform: scale(0.92);
+}
+
+.mic-btn.recording {
+  background: linear-gradient(135deg, #e05b5b 0%, #c73737 100%);
+  animation: mic-pulse 1s infinite;
+}
+
+@keyframes mic-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(224, 91, 91, 0.45); }
+  60% { box-shadow: 0 0 0 10px rgba(224, 91, 91, 0); }
+}
+
+.mic-btn.speaking,
+.mic-btn.processing {
+  opacity: 0.85;
+}
+
+.mic-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+.voice-hint {
+  margin: 0.5rem 0 0;
+  text-align: center;
   font-size: 0.65625rem;
   color: #6f8581;
+}
+
+.voice-hint.active {
+  color: #c73737;
+  font-weight: 600;
 }
 
 .appointment-card {
@@ -1304,12 +1279,13 @@ onUnmounted(() => {
   border: 1px solid #0f766e;
 }
 
+/* Inside the conversation card, below the voice hint. */
 .chips {
   display: flex;
   flex-wrap: wrap;
   gap: 0.5rem;
-  margin-top: 0;
-  padding-bottom: 0.25rem;
+  margin: 0.625rem 0 0;
+  justify-content: center;
 }
 
 .chips::-webkit-scrollbar {

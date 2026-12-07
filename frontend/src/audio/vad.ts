@@ -18,7 +18,7 @@ const NOISE_UPDATE_FRAMES = 50;
 const NOISE_FLOOR_MIN = 100;
 const NOISE_FLOOR_MAX = 5000;
 
-function computeRms(pcm16Frame: ArrayBuffer): number {
+export function computeRms(pcm16Frame: ArrayBuffer): number {
   const samples = new Int16Array(pcm16Frame);
   if (samples.length === 0) return 0;
 
