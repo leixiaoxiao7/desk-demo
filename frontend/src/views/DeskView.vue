@@ -9,7 +9,7 @@
         :class="{ active: !isReadonly }"
         @click="switchToOwn"
       >
-        我的通话
+        本机调试
       </button>
       <button
         v-for="live in otherLiveSessions"
@@ -24,6 +24,7 @@
           :summary="live.summary"
           size="sm"
         />
+        <VoiceModePill :mode="live.handle.state.voiceMode" />
         <span v-if="live.summary.busy" class="chip-phase-dot" title="对话进行中"></span>
         <span v-if="live.unread > 0" class="chip-unread">{{ live.unread }}</span>
       </button>
@@ -35,19 +36,46 @@
         <div class="conversation-header">
           <div class="header-title">
             <h2>VoiceDesk</h2>
-            <PatientTag
-              :profile="state.patient"
-              :summary="headerSummary"
-            />
+            <div class="header-tags">
+              <PatientTag
+                :profile="state.patient"
+                :summary="headerSummary"
+              />
+              <span v-if="!isReadonly && !state.patient" class="desk-debug-pill">
+                本机调试
+              </span>
+              <VoiceModePill :mode="state.voiceMode" />
+            </div>
           </div>
           <div v-if="!isReadonly" class="controls">
+            <VoiceModeSwitch compact />
             <LanguageSelect />
             <NewCallButton />
           </div>
         </div>
 
+        <div
+          v-if="!isReadonly && state.voiceMode === 'streamline'"
+          class="voice-debug-strip"
+        >
+          <span class="dbg-title">连续模式调试</span>
+          <span>phase: {{ state.phase }}</span>
+          <span>autoRestart: {{ state.autoRestart }}</span>
+          <span>
+            continuous_mode:
+            {{ state.helloAck.capabilities?.continuous_mode ? "on" : "off" }}
+          </span>
+          <span v-if="state.helloAck.vadConfig">
+            VAD ×{{ state.helloAck.vadConfig.noise_floor_multiplier }} · end
+            {{ state.helloAck.vadConfig.speech_end_ms }}ms · play ×{{
+              state.helloAck.vadConfig.playback_threshold_multiplier ?? "—"
+            }}
+          </span>
+        </div>
+
         <p v-if="isReadonly" class="readonly-banner">
-          正在查看 {{ readonlyPatientLabel }} 的通话（只读）
+          正在查看 {{ readonlyPatientLabel }} 的通话（只读） ·
+          <VoiceModePill :mode="state.voiceMode" /> · 相位 {{ phaseLabel(state.phase) }}
         </p>
 
         <HandoffBanner />
@@ -55,8 +83,12 @@
         <SessionEndedBanner />
         <ActionCard />
         <ConversationPanel />
+        <!-- Input area follows the session's voice mode: PTT in traditional,
+             the continuous VAD strip in streamline. Text turns work in both
+             and stay available for debugging. -->
         <template v-if="!isReadonly">
-          <MicButton />
+          <StreamlineVoicePanel v-if="state.voiceMode === 'streamline'" />
+          <MicButton v-else />
           <TextInput />
         </template>
       </div>
@@ -95,11 +127,14 @@ import {
   focusSession,
   focusOwnSession,
   focusedForeignSessionId,
-  getWSClient,
+  type SessionPhase,
 } from "../state/session";
 import audioCapture from "../audio/capture";
 import audioPlayer from "../audio/player";
 import PatientTag from "../components/PatientTag.vue";
+import VoiceModePill from "../components/VoiceModePill.vue";
+import VoiceModeSwitch from "../components/VoiceModeSwitch.vue";
+import StreamlineVoicePanel from "../components/StreamlineVoicePanel.vue";
 import StatusBar from "../components/StatusBar.vue";
 import LanguageSelect from "../components/LanguageSelect.vue";
 import NewCallButton from "../components/NewCallButton.vue";
@@ -149,6 +184,21 @@ const readonlyPatientLabel = computed(() => {
     headerSummary.value?.patient_name;
   return name || "该患者";
 });
+
+const PHASE_LABELS: Record<string, string> = {
+  idle: "空闲",
+  listening: "聆听中",
+  capturing: "收音中",
+  thinking: "思考中",
+  speaking: "播放中",
+  transcribing: "转写中",
+  processing: "处理中",
+  handoff: "转人工",
+};
+
+function phaseLabel(phase: SessionPhase): string {
+  return PHASE_LABELS[phase] ?? phase;
+}
 
 watch(
   () => state.helloAck.sessionId,
@@ -205,10 +255,12 @@ watch(
 );
 
 onMounted(async () => {
-  // The tab has one participant socket. Reconnecting it anonymously would
-  // detach a patient already on a call here, and staff replies to that
-  // patient would then have no socket to play their TTS on.
-  connectSession("auto", getWSClient().getPatientId());
+  // The desk's own session belongs to the local debugger (anonymous), never
+  // to a patient: a patient call running in this tab becomes detached here
+  // and resumes when the patient view reconnects. Patients are tracked
+  // read-only via the session chips, so New Call always starts a fresh
+  // debugger session instead of hijacking the patient's.
+  connectSession("auto", null);
   startLiveSessions();
   lastTraceCount = state.traces.length;
   if (state.helloAck.sessionId) {
@@ -310,6 +362,43 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   gap: 0.35rem;
+}
+
+.header-tags {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  flex-wrap: wrap;
+}
+
+.desk-debug-pill {
+  display: inline-block;
+  padding: 0.1rem 0.45rem;
+  border-radius: 999px;
+  font-size: 0.625rem;
+  font-weight: 700;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: #eef2ff;
+  color: #4338ca;
+}
+
+.voice-debug-strip {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+  padding: 0.4rem 1.5rem;
+  background: #f0fdfa;
+  border-bottom: 1px solid #ccfbf1;
+  color: #115e59;
+  font-size: 0.6875rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+.voice-debug-strip .dbg-title {
+  font-weight: 800;
+  font-family: inherit;
 }
 
 .conversation-header h2 {

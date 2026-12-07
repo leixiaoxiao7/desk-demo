@@ -58,6 +58,7 @@
                 <span class="queue-pill" :class="liveStatusClass(live.summary)">
                   {{ liveStatusLabel(live.summary) }}
                 </span>
+                <VoiceModePill :mode="live.handle.state.voiceMode" />
                 <span
                   v-if="live.summary.busy"
                   class="phase-dot busy"
@@ -151,7 +152,7 @@
                 :profile="cur.patient"
                 :summary="current.summary"
               />
-              <span class="title">实时对话</span>
+              <span class="title">实时对话 <VoiceModePill :mode="cur.voiceMode" /></span>
             </div>
             <span class="meta">自动滚动 · Turn {{ cur.currentTurn.turnNo || 0 }}</span>
           </div>
@@ -284,6 +285,10 @@
                 <span class="key">reply_lang</span>
                 <span class="value">{{ cur.replyLang || 'null' }}</span>
               </div>
+              <div class="trace-row">
+                <span class="key">voice_mode</span>
+                <span class="value">{{ cur.voiceMode }}</span>
+              </div>
             </div>
           </div>
 
@@ -347,10 +352,10 @@ import {
   confirmActionOn,
   cancelActionOn,
   setHumanTakeoverOn,
-  endSession,
   type SessionHandle,
 } from "../state/session";
 import PatientTag from "../components/PatientTag.vue";
+import VoiceModePill from "../components/VoiceModePill.vue";
 import DemoBadge from "../components/DemoBadge.vue";
 import AppointmentsPanel from "../components/AppointmentsPanel.vue";
 import PatientSearchPanel from "../components/PatientSearchPanel.vue";
@@ -491,9 +496,12 @@ function sendTakeoverMessage(): void {
 }
 
 function endCall(): void {
-  if (window.confirm("确定结束此通话？")) {
-    endSession("staff");
-  }
+  const h = activeHandle();
+  if (!h || !window.confirm("确定结束此通话？")) return;
+  // End the SELECTED session through its own monitor handle. Going through
+  // the singleton ended whatever call this tab happened to hold (e.g. the
+  // desk debugger's), not the queue row the staff actually picked.
+  h.client.send("end_session", { ended_by: "staff" });
 }
 
 function confirmAction(): void {
