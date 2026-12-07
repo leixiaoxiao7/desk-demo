@@ -395,3 +395,29 @@ class TestFindAvailable:
         # Should find slots on Wed (12/9) or later
         assert len(slots) > 0
         assert any(s.start.date() >= date(2026, 12, 9) for s in slots)
+
+
+class TestNormalizeStart:
+    """Canonical "YYYY-MM-DDTHH:MM" form: seed rows, tz-aware runtime slots,
+    and LLM payloads all normalize to the same string (double-booking guard)."""
+
+    def test_tz_aware_to_canonical(self):
+        from app.domain.schedule import normalize_start
+        assert normalize_start("2026-12-14T09:00:00+08:00") == "2026-12-14T09:00"
+
+    def test_naive_passthrough(self):
+        from app.domain.schedule import normalize_start
+        assert normalize_start("2026-12-08T09:00") == "2026-12-08T09:00"
+
+    def test_space_separator(self):
+        from app.domain.schedule import normalize_start
+        assert normalize_start("2026-12-14 09:30") == "2026-12-14T09:30"
+
+    def test_seconds_dropped(self):
+        from app.domain.schedule import normalize_start
+        assert normalize_start("2026-12-14T09:30:45") == "2026-12-14T09:30"
+
+    def test_invalid_raises(self):
+        from app.domain.schedule import normalize_start
+        with pytest.raises(ValueError):
+            normalize_start("星期四")

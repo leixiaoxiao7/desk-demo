@@ -974,3 +974,182 @@ def test_build_system_prompt_doctors_block():
     assert "陳大文醫生 / Dr Chan Tai Man" in prompt
     assert "speaks: yue, en" in prompt
     assert "services: gp, flu_vaccine" in prompt
+
+
+class TestResolveBookingPartyLenient:
+    """The production failure (2026-12-07 call): the booking SOP tells the LLM
+    not to pass phone for self/family, and to book a not-in-profile family
+    member as for_whom="other" with just a name. Both shapes must resolve in a
+    voice flow instead of dying on TOOL_ARGS_INVALID."""
+
+    @staticmethod
+    def _patient() -> PatientContext:
+        return PatientContext(
+            patient_id="P0002",
+            phone="92345678",
+            name_zh="李美儀",
+            preferred_call="李太",
+            family=[FamilyMember(member_id="F0001", relation="son", name_zh="李子軒")],
+        )
+
+    def test_family_explicit_name_defaults_relation(self):
+        """family + explicit name + no relation -> generic family contact."""
+        name, phone, rel = resolve_booking_party(
+            self._patient(),
+            for_whom="family",
+            relation=None,
+            patient_name="李大",
+            phone=None,
+        )
+        assert name == "李大"
+        assert phone == "92345678"
+        assert rel == "other"
+
+    def test_family_no_relation_no_name_still_raises(self):
+        with pytest.raises(DomainError) as exc:
+            resolve_booking_party(
+                self._patient(),
+                for_whom="family",
+                relation=None,
+                patient_name=None,
+                phone=None,
+            )
+        assert exc.value.code == ErrorCode.TOOL_ARGS_INVALID
+
+    def test_other_backfills_caller_phone(self):
+        """The caller is the contact for third-party bookings."""
+        name, phone, rel = resolve_booking_party(
+            self._patient(),
+            for_whom="other",
+            relation=None,
+            patient_name="李大",
+            phone=None,
+        )
+        assert (name, phone, rel) == ("李大", "92345678", None)
+
+    def test_other_requires_phone_when_unidentified(self):
+        with pytest.raises(DomainError) as exc:
+            resolve_booking_party(
+                None,
+                for_whom="other",
+                relation=None,
+                patient_name="李大",
+                phone=None,
+            )
+        assert exc.value.code == ErrorCode.TOOL_ARGS_INVALID
+
+
+class TestFindAvailableSlotsStrict:
+    """Silently-degraded slot queries (bad date, at_time without date) must
+    surface explicit error observations instead of widening the search."""
+
+    @staticmethod
+    def _make(booked=None):
+        import json
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        from app.agent.tools import ToolRegistry
+
+        class FakeRepo:
+            async def get_booked_slots(self):
+                return booked or []
+
+        clinic_data = json.loads(
+            (Path(__file__).parent.parent.parent / "data" / "clinic.json").read_text()
+        )
+        turn = SimpleNamespace(reply_lang="yue", session=SimpleNamespace(offered_slots=set()))
+        deps = SimpleNamespace(clinic_data=clinic_data, repo=FakeRepo())
+        return ToolRegistry(), turn, deps
+
+    async def test_at_time_without_date(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots({"at_time": "09:30"}, turn, deps)
+        assert result["slots"] == []
+        assert result["error"] == "at_time_requires_date"
+
+    async def test_invalid_date(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots({"date": "星期四"}, turn, deps)
+        assert result["slots"] == []
+        assert result["error"] == "invalid_date"
+
+    async def test_invalid_time(self):
+        reg, turn, deps = self._make()
+        result = await reg._find_available_slots(
+            {"date": "2026-12-10", "at_time": "九点半"}, turn, deps
+        )
+        assert result["slots"] == []
+        assert result["error"] == "invalid_time"
+
+    async def test_seed_format_booked_slot_not_offered(self):
+        """Double-booking guard: a booked row stored in seed form
+        ("2026-12-10T09:00") must hide the tz-aware generated slot
+        ("2026-12-10T09:00:00+08:00") — exact-string matching missed it."""
+        reg, turn, deps = self._make(booked=[("dr_lam_ht", "2026-12-10T09:00")])
+        result = await reg._find_available_slots(
+            {"doctor": "林曉彤", "date": "2026-12-10", "part_of_day": "morning"},
+            turn,
+            deps,
+        )
+        assert "error" not in result
+        starts = [s["start"] for s in result["slots"]]
+        assert starts, "Thursday morning has other free slots"
+        assert all(not s.startswith("2026-12-10T09:00") for s in starts)
+
+
+class TestDispatchToolsTrace:
+    """trace.tool_calls records every dispatched call (args phone-redacted) so
+    production failures are diagnosable from the traces table alone."""
+
+    @staticmethod
+    def _turn():
+        from types import SimpleNamespace
+
+        from app.observability.trace import Trace
+
+        async def _emit(*args, **kwargs):
+            return None
+
+        return SimpleNamespace(
+            trace=Trace(turn_id="t1", session_id="s1", turn_no=1, input_mode="text"),
+            emit=_emit,
+            speech=None,
+        )
+
+    async def test_success_and_domain_error_recorded(self):
+        from types import SimpleNamespace
+
+        from app.agent.graph import dispatch_tools
+        from app.providers.base import ToolCall
+
+        async def ok_impl(args, turn, deps):
+            return {"tool": "ok_tool", "echo": args.get("x")}
+
+        async def fail_impl(args, turn, deps):
+            raise DomainError(ErrorCode.TOOL_ARGS_INVALID, "bad args")
+
+        class Registry:
+            def get_impl(self, name):
+                return {"ok_tool": ok_impl, "fail_tool": fail_impl}.get(name)
+
+        turn = self._turn()
+        deps = SimpleNamespace(
+            settings=SimpleNamespace(enable_filler=False),
+            tool_registry=Registry(),
+        )
+        calls = [
+            ToolCall(id="c1", name="ok_tool", arguments={"x": 1, "phone": "92345678"}),
+            ToolCall(id="c2", name="fail_tool", arguments={}),
+        ]
+        results = await dispatch_tools(calls, ["ok_tool", "fail_tool"], turn, deps)
+        assert [r.ok for r in results] == [True, False]
+
+        records = turn.trace.tool_calls
+        assert [r["name"] for r in records] == ["ok_tool", "fail_tool"]
+        assert records[0]["ok"] is True
+        assert records[0]["error_code"] is None
+        assert records[0]["args"] == {"x": 1, "phone": "***5678"}
+        assert records[1]["ok"] is False
+        assert records[1]["error_code"] == ErrorCode.TOOL_ARGS_INVALID
+        assert all(isinstance(r["ms"], int) for r in records)

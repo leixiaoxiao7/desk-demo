@@ -4,6 +4,7 @@ import pytest
 from app.voice.language import (
     correct_asr_lang,
     decide_langs,
+    detect_confirmation,
     detect_lang,
     detect_switch_request,
     is_short,
@@ -298,3 +299,86 @@ class TestDecideLangs:
         # Falls through to the normal heuristic path (Traditional 話 → yue).
         user, reply, _ = decide_langs("auto", None, "普通話好難學", "yue", None)
         assert (user, reply) == ("yue", "yue")
+
+
+class TestStickyLang:
+    """A caller's explicit language request sticks for the whole session.
+
+    Production case: profile prefers Cantonese, caller asked for Mandarin,
+    and two turns later the desk answered in Cantonese again.
+    """
+
+    def test_sticky_forces_reply_over_heuristic(self):
+        """Caller speaks Cantonese but asked for Mandarin earlier."""
+        user, reply, _ = decide_langs(
+            "auto", None, "幫我推薦個醫生啦", "zh", "yue", sticky_lang="zh"
+        )
+        assert user == "yue"  # user_lang still tracks what they spoke
+        assert reply == "zh"  # reply stays Mandarin
+
+    def test_sticky_forces_reply_over_asr(self):
+        """zh-HK recognizer labels the turn yue; the reply must stay Mandarin."""
+        user, reply, _ = decide_langs(
+            "auto", "yue", "能用黃美玲嗎", "yue", None, sticky_lang="zh"
+        )
+        assert reply == "zh"
+
+    def test_sticky_applies_to_short_utterances(self):
+        user, reply, _ = decide_langs(
+            "auto", None, "好", "yue", None, sticky_lang="zh"
+        )
+        assert reply == "zh"
+
+    def test_explicit_switch_request_beats_sticky(self):
+        """Asking for Cantonese later replaces the Mandarin override."""
+        user, reply, _ = decide_langs(
+            "auto", None, "可唔可以講廣東話呀？", "zh", None, sticky_lang="zh"
+        )
+        assert (user, reply) == ("yue", "yue")
+
+    def test_no_sticky_keeps_old_behavior(self):
+        user, reply, _ = decide_langs("auto", None, "我係香港人", None, None)
+        assert (user, reply) == ("yue", "yue")
+
+    def test_explicit_mode_ignores_sticky(self):
+        """UI language selection still wins over everything."""
+        user, reply, _ = decide_langs(
+            "en", None, "你可以用普通話回覆我嗎？", None, None, sticky_lang="zh"
+        )
+        assert (user, reply) == ("en", "en")
+
+
+class TestDetectConfirmation:
+    """Spoken/typed answers to a pending confirmation card."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["确认", "確認", "確認。", "好", "好呀", "好的", "可以", "可以啦",
+         "冇問題", "没问题", "是的", "係", "OK", "okay", "yes", "confirm", "嗯"],
+    )
+    def test_confirm_phrases(self, text):
+        assert detect_confirmation(text) == "confirm"
+
+    @pytest.mark.parametrize(
+        "text",
+        ["取消", "取消。", "算了", "罷了", "唔要", "唔要呀", "不要", "先唔要",
+         "cancel", "no", "nope"],
+    )
+    def test_cancel_phrases(self, text):
+        assert detect_confirmation(text) == "cancel"
+
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "可以嗎？",  # a question, not an answer (嗎 is not stripped)
+            "帮我确认一下时段",  # contains 确认 but is a request
+            "確認醫生名先",  # request containing 確認
+            "今天天气好",  # ends with 好 but is a sentence
+            "好，但我想改到十点",  # trailing change request
+            "唔該",  # thanks, not an answer
+            "",  # blank
+            "九點啦",  # slot pick
+        ],
+    )
+    def test_non_answers(self, text):
+        assert detect_confirmation(text) is None

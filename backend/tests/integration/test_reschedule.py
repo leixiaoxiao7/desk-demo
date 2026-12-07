@@ -90,7 +90,8 @@ async def test_reschedule_integration_flow(monkeypatch):
     assert pending is not None
     assert pending.kind == "reschedule"
     assert pending.payload["ref"] == test_ref
-    assert pending.payload["start"] == new_slot_start
+    from app.domain.schedule import normalize_start
+    assert pending.payload["start"] == normalize_start(new_slot_start)
 
     # Confirm the action
     confirm_result = await deps.action_service.confirm(
@@ -110,6 +111,6 @@ async def test_reschedule_integration_flow(monkeypatch):
     )
 
     assert appt is not None
-    assert appt["start"] == new_slot_start
+    assert appt["start"] == normalize_start(new_slot_start)
     assert appt["doctor_id"] == "dr_chan_tm"
     assert appt["status"] == "booked"

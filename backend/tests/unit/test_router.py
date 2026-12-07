@@ -1094,3 +1094,78 @@ def test_route_no_embedder(skills):
     result = router.route(ctx)
     assert result.skill == "clinic_faq"
     assert result.method == "fallback"
+
+
+class TestFlowFallback:
+    """Mid-flow utterances must not fall through to clinic_faq. Production bug
+    (2026-12-07 call): "我先生姓李，他叫李大" was fallback-routed to clinic_faq
+    mid-booking; the LLM claimed it had memorized the name without any tool."""
+
+    @pytest.fixture
+    def no_llm_router(self, skills, embedder):
+        return Router(skills, embedder, llm=None, embed_min=0.3, embed_margin=0.05)
+
+    _NEUTRAL = "让我再想一想先不着急决定好吧"
+
+    def test_recent_service_skill_continues(self, no_llm_router):
+        ctx = RoutingContext(
+            text=self._NEUTRAL,
+            pending_action=None,
+            last_skill="clinic_faq",
+            is_short=False,
+            last_service_skill="booking",
+            service_skill_age=2,
+        )
+        result = no_llm_router.route(ctx)
+        assert result.skill == "booking"
+        assert result.method == "fallback"
+
+    def test_boundary_age_five_continues(self, no_llm_router):
+        ctx = RoutingContext(
+            text=self._NEUTRAL,
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+            last_service_skill="profile",
+            service_skill_age=5,
+        )
+        result = no_llm_router.route(ctx)
+        assert result.skill == "profile"
+        assert result.method == "fallback"
+
+    def test_stale_service_skill_falls_to_faq(self, no_llm_router):
+        ctx = RoutingContext(
+            text=self._NEUTRAL,
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+            last_service_skill="booking",
+            service_skill_age=6,
+        )
+        result = no_llm_router.route(ctx)
+        assert result.skill == "clinic_faq"
+        assert result.method == "fallback"
+
+    def test_no_service_skill_falls_to_faq(self, no_llm_router):
+        ctx = RoutingContext(
+            text=self._NEUTRAL,
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+        )
+        result = no_llm_router.route(ctx)
+        assert result.skill == "clinic_faq"
+        assert result.method == "fallback"
+
+    def test_rule_still_wins_over_flow(self, no_llm_router):
+        ctx = RoutingContext(
+            text="我想約陳大文醫生",
+            pending_action=None,
+            last_skill=None,
+            is_short=False,
+            last_service_skill="profile",
+            service_skill_age=1,
+        )
+        result = no_llm_router.route(ctx)
+        assert result.skill == "booking"
+        assert result.method == "rule"

@@ -101,9 +101,11 @@ async def test_reschedule_success(repo, action_service):
     assert result["ok"] is True
     assert result["kind"] == "reschedule"
 
-    # Verify appointment was updated
+    # Verify appointment was updated (start stored in canonical
+    # "YYYY-MM-DDTHH:MM" form regardless of the payload's seconds/tz)
+    from app.domain.schedule import normalize_start
     appt = await repo.execute("SELECT * FROM appointments WHERE ref = '123456'", fetch_one=True)
-    assert appt["start"] == new_start
+    assert appt["start"] == normalize_start(new_start)
     assert appt["doctor_id"] == "dr_lee"
     assert appt["status"] == "booked"
 

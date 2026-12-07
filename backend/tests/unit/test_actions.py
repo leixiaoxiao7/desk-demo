@@ -592,3 +592,68 @@ async def test_profile_update_requires_consent_for_new(service, repo):
     with pytest.raises(DomainError) as exc:
         await service.propose(session, "profile_update", payload, view)
     assert exc.value.code == ErrorCode.CONSENT_REQUIRED
+
+
+@pytest.mark.asyncio
+async def test_execute_book_detects_taken_slot_across_formats(service, repo):
+    """A booked row in seed form ("2026-12-09T10:00") must block a tz-aware
+    payload ("2026-12-09T10:00:00+08:00") for the same slot — raw string
+    comparison never matched and allowed double-booking."""
+    session = MockSession("sess_fmt")
+    await repo.insert_appointment(
+        ref="990011",
+        doctor_id="dr_chan_tm",
+        branch_id="central",
+        service_id="gp",
+        start="2026-12-09T10:00",
+        patient_name="陳小明",
+        phone="90000001",
+        patient_id=None,
+        relation=None,
+        status="booked",
+        created_by="seed",
+        created_at=clock.now().isoformat(),
+    )
+
+    payload = {
+        "doctor_id": "dr_chan_tm",
+        "branch_id": "central",
+        "service_id": "gp",
+        "start": "2026-12-09T10:00:00+08:00",
+        "patient_name": "測試",
+        "phone": "91112222",
+        "patient_id": None,
+        "relation": None,
+    }
+    # Offered slot in canonical form; tz-aware payload must still validate.
+    session.offered_slots.add(("dr_chan_tm", "2026-12-09T10:00"))
+    action = await service.propose(session, "book", payload, make_view("book"))
+
+    with pytest.raises(DomainError) as exc:
+        await service.confirm(session, action.action_id, action.version, action.payload_hash)
+    assert exc.value.code == ErrorCode.SLOT_TAKEN
+
+
+@pytest.mark.asyncio
+async def test_execute_book_stores_canonical_start(service, repo):
+    """Appointments are stored as "YYYY-MM-DDTHH:MM" whatever the payload form."""
+    session = MockSession("sess_canon")
+    payload = {
+        "doctor_id": "dr_chan_tm",
+        "branch_id": "central",
+        "service_id": "gp",
+        "start": "2026-12-09T10:00:00+08:00",
+        "patient_name": "測試",
+        "phone": "91112222",
+        "patient_id": None,
+        "relation": None,
+    }
+    session.offered_slots.add(("dr_chan_tm", "2026-12-09T10:00:00+08:00"))
+    action = await service.propose(session, "book", payload, make_view("book"))
+    await service.confirm(session, action.action_id, action.version, action.payload_hash)
+
+    row = await repo.execute(
+        "SELECT * FROM appointments WHERE doctor_id = ?", ("dr_chan_tm",), fetch_one=True
+    )
+    assert row is not None
+    assert row["start"] == "2026-12-09T10:00"
