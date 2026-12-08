@@ -191,14 +191,6 @@ class ActionService:
 
         self._pending[session.session_id] = action
 
-        # Mirror onto the in-memory session state so every subsequent `state`
-        # event carries the card. _build_state reads session.pending; without
-        # this, the next empty audio clip in continuous mode emits pending=None
-        # and the confirmation card vanishes right after it appears. Store the
-        # dumped dict: the outbox serializes with plain json.dumps.
-        if hasattr(session, "pending"):
-            session.pending = view.model_dump()
-
         # Write event to database
         if self.session_repo:
             import asyncio
