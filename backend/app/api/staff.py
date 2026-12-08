@@ -155,7 +155,7 @@ async def list_live_sessions() -> dict[str, Any]:
             "human_takeover": state.human_takeover,
             "voice_mode": state.voice_mode,
             "busy": session.active_turn_no() is not None,
-            "has_pending": state.pending is not None,
+            "has_pending": session.pending_view() is not None,
             "participants": participants,
             "monitors": session.outbox.monitor_count(),
             "started_at_ms": session.started_at_ms,

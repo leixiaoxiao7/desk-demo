@@ -30,7 +30,11 @@ from app.runtime.session import (
     TextInput,
     generate_session_id,
 )
-from app.runtime.turn import ACTION_ERROR_TEMPLATES, build_action_result_speech
+from app.runtime.turn import (
+    ACTION_ERROR_TEMPLATES,
+    build_action_result_speech,
+    live_pending_view,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -220,7 +224,11 @@ async def _send_resume_views(
             "lang_mode": state.lang_mode,
             "reply_lang": state.last_user_lang,
             "patient": patient_view,
-            "pending": state.pending,
+            # A resumed or reloaded page must get back a card still awaiting
+            # confirmation; the view lives only in the action service.
+            "pending": live_pending_view(
+                getattr(deps, "action_service", None), state.session_id
+            ),
             "voice_mode": state.voice_mode,
         },
     })
@@ -869,7 +877,7 @@ async def websocket_endpoint(
                             "lang_mode": session.state.lang_mode,
                             "reply_lang": None,
                             "patient": _build_patient_view(session.state.patient),
-                            "pending": session.state.pending,
+                            "pending": session.pending_view(),
                             "voice_mode": session.state.voice_mode,
                         },
                     })
@@ -894,7 +902,7 @@ async def websocket_endpoint(
                             "lang_mode": session.state.lang_mode,
                             "reply_lang": session.state.last_user_lang,
                             "patient": _build_patient_view(session.state.patient),
-                            "pending": session.state.pending,
+                            "pending": session.pending_view(),
                             "voice_mode": session.state.voice_mode,
                         },
                     })

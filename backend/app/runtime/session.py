@@ -29,6 +29,7 @@ from app.runtime.turn import (
     TextInput,
     TurnPipeline,
     is_blank_transcript,
+    live_pending_view,
 )
 
 logger = logging.getLogger(__name__)
@@ -180,6 +181,12 @@ class SessionRuntime:
 
         # Start new turn
         self._current_turn = asyncio.create_task(self._run_turn(inp))
+
+    def pending_view(self) -> dict | None:
+        """Live confirmation card for state events and the live-session list."""
+        return live_pending_view(
+            getattr(self._deps, "action_service", None), self.state.session_id
+        )
 
     def active_turn_no(self) -> int | None:
         """Turn number of the in-flight task, if any."""

@@ -55,6 +55,21 @@ def is_blank_transcript(text: str) -> bool:
     return not text.strip().strip(_BLANK_TRANSCRIPT_CHARS)
 
 
+def live_pending_view(action_service: Any, session_id: str) -> dict | None:
+    """The confirmation card the client should show right now.
+
+    Every state event carries this and the client replaces its card with it,
+    so it must come from the action service (the only holder of proposed
+    actions); a None here wipes a card that still awaits the caller.
+    """
+    if action_service is None:
+        return None
+    pending = action_service.get_pending(session_id)
+    if pending is None or pending.status != "pending":
+        return None
+    return pending.view.model_dump()
+
+
 # Map confirm() DomainError codes to the template the caller should hear.
 ACTION_ERROR_TEMPLATES = {
     "SLOT_TAKEN": "result_failed_slot_taken",
@@ -1039,7 +1054,9 @@ class TurnPipeline:
             "lang_mode": self.session.lang_mode,
             "reply_lang": self.session.last_user_lang or "yue",
             "patient": profile_view_from_context(self.session.patient),
-            "pending": self.session.pending,
+            "pending": live_pending_view(
+                getattr(self.deps, "action_service", None), self.session.session_id
+            ),
             "voice_mode": self.session.voice_mode,
         }
 
