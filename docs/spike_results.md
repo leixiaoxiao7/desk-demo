@@ -61,6 +61,14 @@ Based on STEP4_PROVIDERS.md selections for interview demo 2026-12-07.
 - **result**: Requires headphones (AEC on Web Audio playback may not work)
 - **decision**: P0 manual barge-in (button press); P1 VAD auto-barge with headphone requirement
 
+## Mandarin vs Cantonese arbitration (2026-12-08)
+- **question**: when auto LID labels a clip with no dialect words, does comparing fixed zh-HK vs zh-CN short-audio `NBest[0].Confidence` pick the spoken dialect?
+- **data**: `evalset/audio` zh/yue (20 clips) + 12 neutral sentences (no 嘅/咗/唔, no 什麼/沒有) synthesized with macOS `say` voices Tingting/Meijia (Mandarin) and Sinji (Cantonese) — 56 clips, synthetic voices only
+- **auto LID on neutral sentences**: Mandarin 20/24 labelled zh; Cantonese only 6/12 labelled yue
+- **d = conf(zh-CN) − conf(zh-HK) on clips that `needs_dialect_check` flags**: Mandarin −0.188 … −0.015 (7 clips); Cantonese −0.683 … −0.014 (9 clips) — fully overlapping. Over all 56 clips, Mandarin d ranges −0.188 … +0.632 and Cantonese −0.683 … +0.086
+- **zh-HK vs zh-CN transcript similarity**: no separation either (Cantonese yue-05/yue-08 transcribe identically on zh-CN)
+- **conclusion**: Azure confidence cannot separate the dialects on neutral sentences; no threshold fixes Mandarin mislabels without flipping real Cantonese. Text evidence (dialect grammar words), explicit switch requests and the session's established language remain the reliable signals
+
 ---
 
 ## Decision Summary

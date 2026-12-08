@@ -19,8 +19,10 @@ from app.memory.privacy import filter as filter_for_memory, redact_pii
 from app.observability.trace import Span, Trace
 from app.protocol.errors import DomainError, ProviderError
 from app.protocol.views import profile_view_from_context
+from app.providers.base import AsrResult
 from app.runtime.latency import record_completed_turn
 from app.voice.asr_lang import choose_asr_lang
+from app.voice.dialect import arbitrate_dialect, needs_dialect_check
 from app.voice.hints import build_hints
 from app.voice.language import (
     correct_asr_lang,
@@ -42,6 +44,10 @@ logger = logging.getLogger(__name__)
 # Silence and background noise come back from ASR as an empty string or as
 # bare punctuation.
 _BLANK_TRANSCRIPT_CHARS = " 。，,.!?！？"
+
+# A preempted, unanswered utterance older than this no longer belongs to
+# the caller's next sentence.
+CARRY_MAX_AGE_S = 30.0
 
 
 def is_blank_transcript(text: str) -> bool:
@@ -169,11 +175,29 @@ class TextInput:
 
 
 @dataclass
+class AsrOutcome:
+    """One clip's transcription, before any per-turn language decision."""
+
+    result: AsrResult
+    text: str  # normalized; "" when below the confidence gate
+    spec_label: str | None
+    asr_ms: int
+    hints_count: int
+    finalized_at: float
+    flags: list[str] = field(default_factory=list)
+    lang_trace: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
 class AudioInput:
     """Audio input from user."""
 
     wav: bytes
     is_audio: bool = True
+    # Already transcribed by the streamline follow-up check.
+    asr: AsrOutcome | None = None
+    # The clip came right after a barge-in; blank means echo cut the reply.
+    after_barge_in: bool = False
 
 
 @dataclass
@@ -200,6 +224,8 @@ class TurnContext:
     safety_hit: bool = False
     cancelled: bool = False
     memory_write_eligible: bool = False
+    # Set once user_text is final (or the clip proved blank).
+    transcribed: asyncio.Event = field(default_factory=asyncio.Event)
 
     # Trace
     trace: Trace = field(default_factory=lambda: Trace(
@@ -278,6 +304,12 @@ class TurnPipeline:
         self._spawn_background_fn = spawn_background_fn or self._spawn_background
         self._completed_turn_timings: dict[int, dict[str, float]] = {}
         self.active_turn: TurnContext | None = None
+        # Set by the session while a new user utterance preempts the turn.
+        # A preempted turn that never answered hands its text to the next
+        # turn instead of history, so a sentence split by a pause reaches
+        # the router and LLM as one request.
+        self.carry_on_cancel = False
+        self._carry: tuple[str, float] | None = None
 
     def _get_clinic(self):
         """Load the Clinic domain object once (deps.clinic_data is a raw dict)."""
@@ -307,6 +339,91 @@ class TurnPipeline:
             logger.warning("No outbox attached; dropping binary frame")
             return
         await self.outbox.send_bytes(frame)
+
+    def _take_carry(self) -> str | None:
+        """Pop the preempted turn's text if it is recent enough to continue."""
+        carry, self._carry = self._carry, None
+        if carry is None or time.monotonic() - carry[1] > CARRY_MAX_AGE_S:
+            return None
+        return carry[0]
+
+    async def transcribe(self, wav: bytes) -> AsrOutcome:
+        """ASR stage shared by the turn and the streamline follow-up check.
+
+        Language spec, transcription with one retry, normalization, the
+        confidence gate, and Mandarin/Cantonese arbitration. No events are
+        emitted and no turn state is touched.
+        """
+        asr_start = int(time.time() * 1000)
+        hints = build_hints(
+            self._get_clinic(),
+            self.session.patient,
+            self.deps.settings.asr_hints_limit if hasattr(self.deps.settings, 'asr_hints_limit') else 10,
+        )
+        spec = choose_asr_lang(
+            self.session.lang_mode,
+            self.session.patient.lang_pref if self.session.patient else None,
+            self.session.last_user_lang,
+            self.deps.asr.supports_auto_lang,
+        )
+        try:
+            result = await asyncio.wait_for(
+                self.deps.asr.transcribe(wav, spec, hints),
+                timeout=10.0,
+            )
+        except asyncio.TimeoutError:
+            # Retry once
+            result = await asyncio.wait_for(
+                self.deps.asr.transcribe(wav, spec, hints),
+                timeout=10.0,
+            )
+
+        flags: list[str] = []
+        text = normalize_transcript(result.text)
+
+        # ASR hallucination gate: noise or speaker echo comes back
+        # as short garbage text at low confidence. Below the gate
+        # it counts as no speech at all — no bubble, no LLM turn.
+        if (
+            text
+            and result.confidence is not None
+            and result.confidence < self.deps.settings.asr_min_confidence
+        ):
+            logger.info(
+                "ASR below confidence gate (%.2f < %.2f): %r",
+                result.confidence,
+                self.deps.settings.asr_min_confidence,
+                text,
+            )
+            flags.append("asr_below_confidence_gate")
+            text = ""
+
+        # Auto has no single forced locale.
+        lang_trace: dict[str, Any] = {
+            "asr_spec": "auto" if spec.mode == "auto" else spec.lang,
+            "asr_reported": result.lang,
+        }
+        if (
+            text
+            and spec.mode == "auto"
+            and needs_dialect_check(result.lang, text, self.session.last_user_lang)
+        ):
+            arbitrated, info = await arbitrate_dialect(self.deps.asr, wav, hints, result)
+            lang_trace["dialect_check"] = info
+            if arbitrated is not result:
+                result = arbitrated
+                text = normalize_transcript(result.text)
+
+        return AsrOutcome(
+            result=result,
+            text=text,
+            spec_label=lang_trace["asr_spec"],
+            asr_ms=int(time.time() * 1000) - asr_start,
+            hints_count=len(hints),
+            finalized_at=time.time(),
+            flags=flags,
+            lang_trace=lang_trace,
+        )
 
     async def run(self, inp: TextInput | AudioInput) -> None:
         """Run one turn through full pipeline per §12.3.
@@ -375,65 +492,15 @@ class TurnPipeline:
                 # Phase 1: ASR (if audio)
                 if inp.is_audio:
                     await self.emit("state", self._build_state("transcribing"))
-
-                    asr_start = int(time.time() * 1000)
-
-                    # Build ASR hints
-                    hints = build_hints(
-                        self._get_clinic(),
-                        self.session.patient,
-                        self.deps.settings.asr_hints_limit if hasattr(self.deps.settings, 'asr_hints_limit') else 10,
-                    )
-
-                    # Choose ASR language spec
-                    spec = choose_asr_lang(
-                        self.session.lang_mode,
-                        self.session.patient.lang_pref if self.session.patient else None,
-                        self.session.last_user_lang,
-                        self.deps.asr.supports_auto_lang,
-                    )
-
-                    # Transcribe with retry
-                    try:
-                        result = await asyncio.wait_for(
-                            self.deps.asr.transcribe(inp.wav, spec, hints),
-                            timeout=10.0,
-                        )
-                    except asyncio.TimeoutError:
-                        # Retry once
-                        result = await asyncio.wait_for(
-                            self.deps.asr.transcribe(inp.wav, spec, hints),
-                            timeout=10.0,
-                        )
-
-                    asr_end = int(time.time() * 1000)
-                    turn.timings["asr_finalized"] = time.time()
-                    turn.trace.metrics["asr_ms"] = asr_end - asr_start
-                    turn.trace.hints_count = len(hints)
+                    asr = inp.asr if inp.asr is not None else await self.transcribe(inp.wav)
+                    result = asr.result
+                    text = asr.text
+                    turn.timings["asr_finalized"] = asr.finalized_at
+                    turn.trace.metrics["asr_ms"] = asr.asr_ms
+                    turn.trace.hints_count = asr.hints_count
                     turn.trace.hints_used = self.deps.asr.supports_hints
-
-                    text = normalize_transcript(result.text)
-
-                    # ASR hallucination gate: noise or speaker echo comes back
-                    # as short garbage text at low confidence. Below the gate
-                    # it counts as no speech at all — no bubble, no LLM turn.
-                    if (
-                        text
-                        and result.confidence is not None
-                        and result.confidence < self.deps.settings.asr_min_confidence
-                    ):
-                        logger.info(
-                            "ASR below confidence gate (%.2f < %.2f): %r",
-                            result.confidence,
-                            self.deps.settings.asr_min_confidence,
-                            text,
-                        )
-                        turn.trace.flags.append("asr_below_confidence_gate")
-                        text = ""
-
-                    # Store ASR result in trace. Auto has no single forced locale.
-                    turn.trace.lang["asr_spec"] = "auto" if spec.mode == "auto" else spec.lang
-                    turn.trace.lang["asr_reported"] = result.lang
+                    turn.trace.flags.extend(asr.flags)
+                    turn.trace.lang.update(asr.lang_trace)
                     turn.trace.transcript = redact_pii(result.text)
                     asr_reported = result.lang
                     # Correct the recognizer's Chinese label from script
@@ -446,30 +513,6 @@ class TurnPipeline:
                         )
                         if asr_reported != result.lang:
                             turn.trace.lang["asr_corrected"] = asr_reported
-
-                    # Transcript display script follows the language the caller
-                    # spoke, mirroring the assistant display rule (Mandarin →
-                    # Simplified, Cantonese → Traditional). The zh-HK recognizer
-                    # transcribes Mandarin speech in Traditional characters. The
-                    # raw text stays untouched for language detection and the LLM.
-                    display_text = transcript_display_text(
-                        # Gated garbage renders as no speech, not a fake bubble.
-                        result.text if text else "",
-                        self.session.lang_mode,
-                        asr_reported,
-                        self.session.last_user_lang,
-                    )
-
-                    # Emit transcript
-                    await turn.emit("transcript_final", {
-                        "text": display_text,
-                        "lang": result.lang,
-                    })
-
-                    # Write user message to DB. A blank transcript would
-                    # replay as an empty bubble on every resume.
-                    if not is_blank_transcript(text):
-                        self._spawn_background_fn(self._write_user_message(turn, display_text, result.lang))
 
                     # Check low confidence
                     if result.confidence and result.confidence < 0.7:
@@ -486,11 +529,29 @@ class TurnPipeline:
                 # language the session has been using; fall back to the ASR
                 # label on the first turn.
                 if is_blank_transcript(text):
+                    turn.transcribed.set()
                     if inp.is_audio:
+                        await turn.emit("transcript_final", {"text": "", "lang": result.lang})
                         empty_lang = self.session.last_user_lang or asr_reported
                         if empty_lang:
                             speech.set_reply_lang(empty_lang)
                     self.session.consecutive_empty += 1
+                    # Streamline: a blank clip right after a barge-in means
+                    # echo cut the reply off. Put the open question back once
+                    # instead of leaving the caller in silence.
+                    reprompt = None
+                    if (
+                        inp.is_audio
+                        and inp.after_barge_in
+                        and self.session.voice_mode == "streamline"
+                        and self.session.consecutive_empty == 1
+                    ):
+                        reprompt = self.history.last_assistant_question(speech.reply_lang)
+                    if reprompt:
+                        turn.trace.flags.append("barge_in_echo_reprompt")
+                        await speech.say_verbatim(reprompt)
+                        await speech.finish()
+                        return
                     # Continuous mode: an empty clip means the VAD fired on
                     # noise or echo, not a deliberate attempt to speak — never
                     # answer those with a spoken reprompt, just keep listening.
@@ -515,6 +576,15 @@ class TurnPipeline:
                 # A real utterance arrived: the silent streak is over.
                 self.session.consecutive_empty = 0
 
+                # The latest clip alone answers a confirmation card; the
+                # merged text (with a preempted, unanswered utterance in
+                # front) drives language, safety, routing and the LLM.
+                utterance = text
+                carried = self._take_carry()
+                if carried:
+                    text = f"{carried} {text}"
+                    turn.trace.flags.append("merged_followup")
+
                 # Phase 2: Language detection
                 # An explicit switch request ("您说普通话吗") sticks for the
                 # rest of the session; without this the next per-turn
@@ -534,6 +604,7 @@ class TurnPipeline:
                 turn.user_text = text
                 turn.user_lang = user_lang
                 turn.reply_lang = reply_lang
+                turn.transcribed.set()
 
                 # Update speech with final reply_lang
                 speech.set_reply_lang(reply_lang)
@@ -548,14 +619,24 @@ class TurnPipeline:
                 # Update session last_user_lang
                 self.session.last_user_lang = user_lang
 
-                # Write user message to DB. The audio path wrote it right after
-                # ASR; text input has no ASR step, so without this its user
-                # messages never reach the database and are lost on resume.
-                if not inp.is_audio:
-                    await turn.emit("transcript_final", {"text": text, "lang": user_lang})
-                    self._spawn_background_fn(
-                        self._write_user_message(turn, text, user_lang)
+                # The bubble shows only this clip, in the script of the
+                # language the caller spoke (Mandarin → Simplified, Cantonese
+                # → Traditional), decided above so a switch request like
+                # "你能用普通話回答我嗎" renders in Simplified. The raw text
+                # stays untouched for the LLM.
+                if inp.is_audio:
+                    shown = transcript_display_text(
+                        result.text,
+                        self.session.lang_mode,
+                        user_lang,
+                        self.session.last_user_lang,
                     )
+                else:
+                    shown = utterance
+                await turn.emit("transcript_final", {"text": shown, "lang": user_lang})
+                self._spawn_background_fn(
+                    self._write_user_message(turn, shown, user_lang)
+                )
 
                 # Fast path: resolve a pending confirmation card from the
                 # caller's spoken/typed answer. The readback says "press
@@ -563,7 +644,7 @@ class TurnPipeline:
                 # Without this the text goes to the LLM, which claims the
                 # booking is done while no action ever executes.
                 if not self.session.human_takeover:
-                    confirmation = detect_confirmation(text)
+                    confirmation = detect_confirmation(utterance)
                     if confirmation is not None:
                         pending = self.deps.action_service.get_pending(
                             self.session.session_id
@@ -614,8 +695,18 @@ class TurnPipeline:
             await self._handle_errors(turn, eg)
 
         finally:
-            # Commit to history
-            self.history.commit(turn)
+            turn.transcribed.set()
+            # Commit to history, unless a new utterance preempted this turn
+            # before it said anything: its text then leads the next turn.
+            if (
+                turn.cancelled
+                and self.carry_on_cancel
+                and turn.user_text.strip()
+                and not turn.assistant_visible.strip()
+            ):
+                self._carry = (turn.user_text, time.monotonic())
+            else:
+                self.history.commit(turn)
 
             # Schedule memory write if eligible
             if turn.final_state and turn.memory_write_eligible:

@@ -57,6 +57,17 @@ ZH_WORDS = (
     "您的",
     "他的",
     "她的",
+    # Spoken Cantonese is written 聽唔明/唔識/可唔可以/呢個/我哋, so these
+    # only appear when the caller spoke Mandarin.
+    "聽不懂",
+    "听不懂",
+    "不懂",
+    "你能",
+    "能不能",
+    "這個",
+    "他們",
+    "我們",
+    "你們",
 )
 
 # Traditional Chinese characters (not used in simplified)
@@ -272,6 +283,28 @@ def detect_confirmation(text: str) -> Literal["confirm", "cancel"] | None:
     return None
 
 
+def _switch_request_spoken_lang(
+    requested: Lang, asr_reported: Lang | None, text: str
+) -> Lang:
+    """Language a switch request was spoken in (drives the transcript script).
+
+    A Chinese request for Mandarin or Cantonese with no evidence for the
+    other dialect was spoken in the dialect it asks for: a caller who says
+    "我聽不懂廣東話" is not speaking Cantonese.
+    """
+    if not _has_cjk(text):
+        return "en"
+    if has_yue_evidence(text):
+        return "yue"
+    if has_zh_evidence(text):
+        return "zh"
+    if requested in ("yue", "zh"):
+        return requested
+    if asr_reported in ("yue", "zh"):
+        return asr_reported
+    return detect_lang(text) or "zh"
+
+
 def decide_langs(
     lang_mode: LangMode,
     asr_reported: Lang | None,
@@ -311,7 +344,7 @@ def decide_langs(
     # desk which language to use.
     requested = detect_switch_request(text)
     if requested is not None:
-        return requested, requested, False
+        return _switch_request_spoken_lang(requested, asr_reported, text), requested, False
 
     # Detect from text. Used for typed input, and only as a conflict flag
     # once the recognizer has reported a spoken language.

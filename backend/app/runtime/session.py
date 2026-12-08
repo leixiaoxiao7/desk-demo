@@ -9,9 +9,13 @@ Manages:
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import io
 import logging
 import secrets
 import time
+import uuid
+import wave
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -19,9 +23,30 @@ from app.audio.speaker import SpeakerProfile
 from app.protocol.events import Lang, LangMode, VoiceMode
 from app.runtime.history import History
 from app.runtime.outbox import Outbox
-from app.runtime.turn import AudioInput, TextInput, TurnPipeline
+from app.runtime.turn import (
+    AsrOutcome,
+    AudioInput,
+    TextInput,
+    TurnPipeline,
+    is_blank_transcript,
+)
 
 logger = logging.getLogger(__name__)
+
+# How long a preempting clip waits for the in-flight turn's transcript, so
+# the preempted words are carried into the next turn instead of lost.
+PREEMPT_TRANSCRIPT_WAIT_S = 2.0
+
+
+def pcm_to_wav(pcm: bytes) -> bytes:
+    """Wrap 16 kHz mono 16-bit PCM in a WAV container."""
+    wav_io = io.BytesIO()
+    with wave.open(wav_io, "wb") as wav:
+        wav.setnchannels(1)
+        wav.setsampwidth(2)
+        wav.setframerate(16000)
+        wav.writeframes(pcm)
+    return wav_io.getvalue()
 
 
 def _log_task_exception(task: asyncio.Task) -> None:
@@ -95,6 +120,11 @@ class SessionRuntime:
         self._current_turn: asyncio.Task | None = None
         self._background: set[asyncio.Task] = set()
         self._closing = False
+        # Streamline follow-up check: a clip that arrived while a turn was
+        # in flight, transcribed before it may cancel that turn.
+        self._precheck_task: asyncio.Task | None = None
+        self._precheck_pcm = b""
+        self._precheck_open = False
 
         # Get deps
         if deps is None:
@@ -156,6 +186,99 @@ class SessionRuntime:
         if self._current_turn is None or self._current_turn.done():
             return None
         return self.pipeline.turn_no
+
+    async def preempt_current_turn(self) -> int | None:
+        """Cancel the in-flight turn because the caller started speaking.
+
+        Unlike a plain cancel, an unanswered preempted turn hands its text to
+        the next turn. Returns the cancelled turn number, if any.
+        """
+        turn_no = self.active_turn_no()
+        self.pipeline.carry_on_cancel = True
+        try:
+            await self.cancel_current_turn()
+        finally:
+            self.pipeline.carry_on_cancel = False
+        return turn_no
+
+    async def submit_audio(self, pcm: bytes, *, after_barge_in: bool = False) -> None:
+        """Turn a finished clip into a turn.
+
+        Streamline with a turn in flight: the VAD also fires on noise, breath
+        and echo, so the clip must come back as real speech (non-blank, past
+        the confidence gate) before it may cancel that turn. Blank clips are
+        dropped and the turn keeps going. Otherwise the turn starts now.
+        """
+        if (
+            self._precheck_task is not None
+            and not self._precheck_task.done()
+            and self._precheck_open
+        ):
+            # The caller kept talking while the last clip was being checked:
+            # both clips are one utterance.
+            await self._cancel_precheck()
+            pcm = self._precheck_pcm + pcm
+        elif self.state.voice_mode != "streamline" or self.active_turn_no() is None:
+            await self.start_turn(
+                AudioInput(wav=pcm_to_wav(pcm), after_barge_in=after_barge_in)
+            )
+            return
+
+        self._precheck_pcm = pcm
+        self._precheck_open = True
+        self._precheck_task = asyncio.create_task(self._precheck(pcm, after_barge_in))
+        self._precheck_task.add_done_callback(_log_task_exception)
+
+    async def _precheck(self, pcm: bytes, after_barge_in: bool) -> None:
+        wav = pcm_to_wav(pcm)
+        outcome: AsrOutcome | None
+        try:
+            outcome = await self.pipeline.transcribe(wav)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            # Let the turn's own ASR step retry and surface the error.
+            logger.warning("Follow-up ASR check failed (%s); treating clip as speech", exc)
+            outcome = None
+        self._precheck_open = False
+
+        if outcome is not None and is_blank_transcript(outcome.text):
+            active = self.pipeline.active_turn
+            if active is not None:
+                active.trace.flags.append("followup_empty_ignored")
+            logger.info("Streamline follow-up clip was blank; in-flight turn continues")
+            return
+
+        active = self.pipeline.active_turn
+        if active is not None and not active.transcribed.is_set():
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(
+                    active.transcribed.wait(), timeout=PREEMPT_TRANSCRIPT_WAIT_S
+                )
+
+        cancelled_turn = await self.preempt_current_turn()
+        if cancelled_turn is not None:
+            # Stop any reply audio the old turn already queued on the client.
+            for event_type in ("clear_audio", "turn_cancelled"):
+                await self.outbox.send_json({
+                    "type": event_type,
+                    "id": str(uuid.uuid4()),
+                    "ts": int(time.time() * 1000),
+                    "turn_no": cancelled_turn,
+                    "payload": {} if event_type == "clear_audio" else {"turn_no": cancelled_turn},
+                })
+        await self.start_turn(
+            AudioInput(wav=wav, asr=outcome, after_barge_in=after_barge_in)
+        )
+
+    async def _cancel_precheck(self) -> None:
+        task, self._precheck_task = self._precheck_task, None
+        self._precheck_open = False
+        if task is None or task.done():
+            return
+        task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
 
     async def _run_turn(self, inp: TextInput | AudioInput) -> None:
         try:
@@ -238,6 +361,7 @@ class SessionRuntime:
         if self.state.ended:
             return False
         self.state.ended = True
+        await self._cancel_precheck()
         await self.cancel_current_turn()
         self.state.pending = None
         self.state.human_takeover = False
@@ -271,6 +395,7 @@ class SessionRuntime:
         self._closing = True
 
         # Cancel current turn
+        await self._cancel_precheck()
         await self.cancel_current_turn()
 
         # Wait for background tasks (up to 2s)

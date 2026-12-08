@@ -30,7 +30,7 @@ from app.runtime.session import (
     TextInput,
     generate_session_id,
 )
-from app.runtime.turn import ACTION_ERROR_TEMPLATES, AudioInput, build_action_result_speech
+from app.runtime.turn import ACTION_ERROR_TEMPLATES, build_action_result_speech
 
 logger = logging.getLogger(__name__)
 
@@ -916,8 +916,14 @@ async def websocket_endpoint(
                         await session.start_turn(TextInput(text=payload.text))
 
                 elif event_type == "audio_start":
-                    cancelled_turn = session.active_turn_no()
-                    await session.cancel_current_turn()
+                    # Streamline: the VAD also fires on noise and breath, so
+                    # the in-flight turn is only cancelled once the clip's ASR
+                    # proves it is speech (session.submit_audio). A real
+                    # interruption during playback arrives as barge_in first.
+                    if session.state.voice_mode == "streamline":
+                        cancelled_turn = None
+                    else:
+                        cancelled_turn = await session.preempt_current_turn()
                     if cancelled_turn is not None:
                         await session.outbox.send_json({
                             "type": "turn_cancelled",
@@ -928,9 +934,6 @@ async def websocket_endpoint(
                         })
                         # Mark this audio_start as following a barge-in
                         last_barge_in_ts = time.time()
-                    else:
-                        # Normal audio_start (no active turn cancelled)
-                        last_barge_in_ts = None
                     audio_buffer.clear()
                     session.speaker_audio.clear()
 
@@ -972,23 +975,12 @@ async def websocket_endpoint(
                             continue
 
                         # Reset barge-in tracking after processing normal audio
+                        after_barge_in = last_barge_in_ts is not None
                         last_barge_in_ts = None
 
-                        # Convert PCM frames to WAV.
-                        import wave
-                        import io
-
-                        wav_io = io.BytesIO()
-                        with wave.open(wav_io, "wb") as wav:
-                            wav.setnchannels(1)
-                            wav.setsampwidth(2)  # 16-bit
-                            wav.setframerate(16000)
-                            wav.writeframes(pcm_data)
-
-                        wav_bytes = wav_io.getvalue()
                         session.state.ingress_timings["speech_end"] = time.time()
                         _queue_speaker_check(session, None, flush=True)
-                        await session.start_turn(AudioInput(wav=wav_bytes))
+                        await session.submit_audio(pcm_data, after_barge_in=after_barge_in)
 
                     audio_buffer.clear()
                     is_recording = False
@@ -997,6 +989,7 @@ async def websocket_endpoint(
                     audio_buffer.clear()
                     session.speaker_audio.clear()
                     is_recording = False
+                    last_barge_in_ts = None
 
                 elif event_type == "barge_in":
                     # Tell the client to drop queued audio before awaiting

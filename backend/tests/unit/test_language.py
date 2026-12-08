@@ -300,6 +300,38 @@ class TestDecideLangs:
         user, reply, _ = decide_langs("auto", None, "普通話好難學", "yue", None)
         assert (user, reply) == ("yue", "yue")
 
+    def test_switch_request_production_mandarin_caller(self):
+        """Production case (C690588): Mandarin speech labelled yue, written in
+        Traditional. The caller spoke Mandarin, so user_lang is zh too."""
+        user, reply, _ = decide_langs(
+            "auto", "yue", "你能用普通話回答我嗎？我聽不懂廣東話。", "yue", None
+        )
+        assert (user, reply) == ("zh", "zh")
+
+    def test_cantonese_request_for_english_is_spoken_cantonese(self):
+        user, reply, _ = decide_langs("auto", "yue", "可唔可以講英文呀？", "yue", None)
+        assert (user, reply) == ("yue", "en")
+
+    def test_cantonese_request_for_mandarin_is_spoken_cantonese(self):
+        user, reply, _ = decide_langs("auto", "yue", "你可唔可以講普通話？", "yue", None)
+        assert (user, reply) == ("yue", "zh")
+
+
+class TestTraditionalMandarinMarkers:
+    """Spoken Cantonese is written 聽唔明/可唔可以/呢個/我哋; these words
+    only appear when Mandarin was transcribed in Traditional script."""
+
+    @pytest.mark.parametrize(
+        "text",
+        ["我聽不懂你說的", "你能幫我預約嗎", "這個醫生幾點有空", "我們想預約", "能不能幫我看一下"],
+    )
+    def test_flip_yue_label_to_mandarin(self, text):
+        assert correct_asr_lang("yue", text, "yue") == "zh"
+
+    @pytest.mark.parametrize("text", ["我哋想預約", "呢個醫生幾點有得睇", "我聽唔明"])
+    def test_cantonese_stays_cantonese(self, text):
+        assert correct_asr_lang("yue", text, "yue") == "yue"
+
 
 class TestStickyLang:
     """A caller's explicit language request sticks for the whole session.
