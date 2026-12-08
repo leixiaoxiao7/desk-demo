@@ -61,6 +61,9 @@ class _Settings:
     use_langgraph: bool = False
     enable_filler: bool = False
     continuous_mode: bool = False
+    # No pause window by default: tests that exercise it set their own.
+    turn_hold_ms: int = 0
+    speech_end_ms: int = 700
     asr_min_confidence: float = 0.5
     asr_hints_limit: int = 10
     tts_voice_yue: str = "yue-voice"

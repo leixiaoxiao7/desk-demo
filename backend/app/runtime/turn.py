@@ -49,6 +49,25 @@ _BLANK_TRANSCRIPT_CHARS = " 。，,.!?！？"
 # the caller's next sentence.
 CARRY_MAX_AGE_S = 30.0
 
+# Fallbacks for harnesses whose settings object predates these fields.
+# See Settings.turn_hold_ms / speech_end_ms for what they mean.
+TURN_HOLD_MS = 1500
+SPEECH_END_MS = 700
+
+
+@dataclass
+class Carry:
+    """A preempted utterance waiting to lead the next turn.
+
+    ``shown`` records whether its bubble already reached the client: a clip
+    held for a continuation has none, so the merged turn must display both
+    halves instead of only the newest clip.
+    """
+
+    text: str
+    at: float
+    shown: bool
+
 
 def is_blank_transcript(text: str) -> bool:
     """True when a transcript carries no words at all."""
@@ -241,6 +260,8 @@ class TurnContext:
     memory_write_eligible: bool = False
     # Set once user_text is final (or the clip proved blank).
     transcribed: asyncio.Event = field(default_factory=asyncio.Event)
+    # True once the caller's bubble has been sent for this turn.
+    transcript_shown: bool = False
 
     # Trace
     trace: Trace = field(default_factory=lambda: Trace(
@@ -324,7 +345,7 @@ class TurnPipeline:
         # turn instead of history, so a sentence split by a pause reaches
         # the router and LLM as one request.
         self.carry_on_cancel = False
-        self._carry: tuple[str, float] | None = None
+        self._carry: Carry | None = None
 
     def _get_clinic(self):
         """Load the Clinic domain object once (deps.clinic_data is a raw dict)."""
@@ -355,12 +376,37 @@ class TurnPipeline:
             return
         await self.outbox.send_bytes(frame)
 
-    def _take_carry(self) -> str | None:
+    def _hold_remaining_s(self, turn: TurnContext) -> float:
+        """Seconds left of the caller's pause window.
+
+        The caller fell silent ``speech_end_ms`` before the clip closed, so
+        that silence counts towards the window and the ASR runs inside the
+        remainder: a finished sentence usually waits far less than the full
+        window, and often not at all.
+        """
+        settings = self.deps.settings
+        hold_s = getattr(settings, "turn_hold_ms", TURN_HOLD_MS) / 1000
+        endpoint_s = getattr(settings, "speech_end_ms", SPEECH_END_MS) / 1000
+        stopped_at = turn.timings["speech_end"] - endpoint_s
+        return stopped_at + hold_s - time.time()
+
+    def _answers_pending_card(self, utterance: str) -> bool:
+        """Is this short clip a yes/no to a card, rather than a hesitation?
+
+        "嗯" is both a hesitation sound and a confirmation word, so it may
+        only be held while no card is waiting for an answer.
+        """
+        if detect_confirmation(utterance) is None:
+            return False
+        action_service = getattr(self.deps, "action_service", None)
+        return live_pending_view(action_service, self.session.session_id) is not None
+
+    def _take_carry(self) -> Carry | None:
         """Pop the preempted turn's text if it is recent enough to continue."""
         carry, self._carry = self._carry, None
-        if carry is None or time.monotonic() - carry[1] > CARRY_MAX_AGE_S:
+        if carry is None or time.monotonic() - carry.at > CARRY_MAX_AGE_S:
             return None
-        return carry[0]
+        return carry
 
     async def transcribe(self, wav: bytes) -> AsrOutcome:
         """ASR stage shared by the turn and the streamline follow-up check.
@@ -469,6 +515,9 @@ class TurnPipeline:
         if self.session.ingress_timings:
             turn.timings.update(self.session.ingress_timings)
             self.session.ingress_timings.clear()
+        # The pause window is measured from the end of the clip, so a turn
+        # started without the WebSocket layer still needs an anchor.
+        turn.timings.setdefault("speech_end", time.time())
 
         self.active_turn = turn
         pipeline_start_ms = int(time.time() * 1000)
@@ -596,9 +645,11 @@ class TurnPipeline:
                 # front) drives language, safety, routing and the LLM.
                 utterance = text
                 carried = self._take_carry()
+                carried_unshown = False
                 if carried:
-                    text = f"{carried} {text}"
+                    text = f"{carried.text} {text}"
                     turn.trace.flags.append("merged_followup")
+                    carried_unshown = not carried.shown
 
                 # Phase 2: Language detection
                 # An explicit switch request ("您说普通话吗") sticks for the
@@ -634,6 +685,23 @@ class TurnPipeline:
                 # Update session last_user_lang
                 self.session.last_user_lang = user_lang
 
+                # Endpointing is acoustic: a pause to think closes the clip
+                # exactly like a finished thought, so answering straight away
+                # talks over a caller who was only hesitating. Give every
+                # utterance the rest of its pause window; a clip arriving
+                # during it preempts this turn, and the two halves merge into
+                # one request. No bubble yet, so the merge shows one line.
+                if (
+                    inp.is_audio
+                    and self.session.voice_mode == "streamline"
+                    and not self._answers_pending_card(utterance)
+                ):
+                    remaining = self._hold_remaining_s(turn)
+                    if remaining > 0:
+                        turn.trace.flags.append("turn_hold")
+                        turn.timings["hold_ms"] = remaining * 1000
+                        await asyncio.sleep(remaining)
+
                 # The bubble shows only this clip, in the script of the
                 # language the caller spoke (Mandarin → Simplified, Cantonese
                 # → Traditional), decided above so a switch request like
@@ -641,7 +709,7 @@ class TurnPipeline:
                 # stays untouched for the LLM.
                 if inp.is_audio:
                     shown = transcript_display_text(
-                        result.text,
+                        text if carried_unshown else result.text,
                         self.session.lang_mode,
                         user_lang,
                         self.session.last_user_lang,
@@ -649,6 +717,7 @@ class TurnPipeline:
                 else:
                     shown = utterance
                 await turn.emit("transcript_final", {"text": shown, "lang": user_lang})
+                turn.transcript_shown = True
                 self._spawn_background_fn(
                     self._write_user_message(turn, shown, user_lang)
                 )
@@ -719,7 +788,9 @@ class TurnPipeline:
                 and turn.user_text.strip()
                 and not turn.assistant_visible.strip()
             ):
-                self._carry = (turn.user_text, time.monotonic())
+                self._carry = Carry(
+                    turn.user_text, time.monotonic(), turn.transcript_shown
+                )
             else:
                 self.history.commit(turn)
 

@@ -31,12 +31,21 @@ class Settings(BaseSettings):
     enable_voice_confirm: bool = Field(default=False, alias="ENABLE_VOICE_CONFIRM")
     enable_filler: bool = Field(default=False, alias="ENABLE_FILLER")
     continuous_mode: bool = Field(default=True, alias="ENABLE_CONTINUOUS_MODE")
-    speech_end_ms: int = Field(default=400, alias="SPEECH_END_MS")
+    # Endpointing silence. Shorter than ~700ms cuts a caller off mid-thought:
+    # a hesitation reads as the end of the sentence.
+    speech_end_ms: int = Field(default=700, alias="SPEECH_END_MS")
     noise_floor_multiplier: float = Field(default=3.0, alias="NOISE_FLOOR_MULTIPLIER")
+    # Gate while assistant audio plays. Speech RMS is roughly 1000-3000, so a
+    # multiplier much above 4 sits over normal speech and an interruption
+    # never registers.
     playback_threshold_multiplier: float = Field(
-        default=8.0, alias="PLAYBACK_THRESHOLD_MULTIPLIER"
+        default=4.0, alias="PLAYBACK_THRESHOLD_MULTIPLIER"
     )
-    barge_in_duration_ms: int = Field(default=300, alias="BARGE_IN_DURATION_MS")
+    barge_in_duration_ms: int = Field(default=200, alias="BARGE_IN_DURATION_MS")
+    # Silence after the caller stops before the assistant answers, measured
+    # from the real end of speech (so speech_end_ms counts inside it). A
+    # caller who resumes within the window is answered once, in full.
+    turn_hold_ms: int = Field(default=1500, alias="TURN_HOLD_MS")
     # ASR results below this confidence are hallucinated noise/echo, not
     # speech: they count as empty turns (no bubble, no LLM, no reprompt).
     asr_min_confidence: float = Field(default=0.5, alias="ASR_MIN_CONFIDENCE")
